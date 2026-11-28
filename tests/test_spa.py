@@ -29,6 +29,15 @@ def test_root_serves_index(spa: TestClient) -> None:
     assert r.headers["cache-control"] == "no-cache"
 
 
+def test_sign_in_off_means_home_is_the_app_even_with_a_landing_page(settings: Settings, tmp_path: Path) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text(INDEX)
+    (dist / "landing.html").write_text("<!doctype html><title>landing</title>")
+    with TestClient(create_app(settings, start_worker=False, web_dist=dist)) as c:
+        assert c.get("/").text == INDEX
+
+
 def test_built_files_are_served(spa: TestClient) -> None:
     r = spa.get("/assets/index-abc123.js")
     assert r.status_code == 200 and r.text == "console.log(1)"

@@ -100,8 +100,9 @@ python scripts/import_processed.py                 # results/processed/*.json â†
 ```
 
 **Landing page.** `web/landing.html` is a second page in the same Vite build
-(`web/src/landing/`), public and separate from the app: http://localhost:5173/landing.html in
-dev, `/landing.html` on the server, which serves built files without a sign-in. The
+(`web/src/landing/`), public and separate from the app. On the server it is the home page for
+anyone signed out (`/`, and always at `/landing.html`); signed in, `/` is the app as before.
+In dev it is at http://localhost:5173/landing.html. The
 transcription prices it compares live in `web/src/landing/pricing.ts` with the date they were
 checked; re-check both vendors' pricing pages before changing that date.
 

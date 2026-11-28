@@ -36,10 +36,15 @@ def transcriber_info(provider: str, worker_mode: str = "local") -> dict[str, str
 def mount_spa(app: FastAPI, dist: Path) -> None:
     """Serve the built front end at /. A path that's a file in `dist` gets that file;
     any other non-/api path gets index.html so client-side routes load — or, when
-    signed out, a redirect to /login. Register after the /api routers: they match
-    first, and unknown /api paths stay 404s."""
+    signed out, a redirect to /login. The one exception is / itself: signed out, it is
+    the public landing page (when the build has one), so the site has a front door.
+    Register after the /api routers: they match first, and unknown /api paths stay 404s."""
     root = dist.resolve()
     index = root / "index.html"
+    landing = root / "landing.html"
+    # no-cache: after a rebuild a page must pick up the new hashed asset names. / also
+    # answers differently signed in and signed out, so it must never be reused across the two.
+    fresh = {"Cache-Control": "no-cache", "Vary": "Cookie"}
 
     # unknown /api paths stay JSON 404s for every method (not a 405 from the page route below)
     @app.api_route("/api/{rest:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -53,12 +58,14 @@ def mount_spa(app: FastAPI, dist: Path) -> None:
             raise HTTPException(404, "Not Found")
         candidate = (root / path).resolve()
         if path and candidate.is_file() and candidate.is_relative_to(root):
-            return FileResponse(candidate)   # built assets hold no call data
+            # built assets hold no call data; their names are hashed, a page's is not
+            return FileResponse(candidate, headers=fresh if candidate.suffix == ".html" else None)
         if path != "login" and not request.app.state.auth.signed_in(request):
+            if not path and landing.is_file():
+                return FileResponse(landing, headers=fresh)
             target = "/" + path + (f"?{request.url.query}" if request.url.query else "")
             return RedirectResponse(f"/login?next={quote(target, safe='')}", status_code=302)
-        # no-cache: after a rebuild the page must pick up the new hashed asset names
-        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+        return FileResponse(index, headers=fresh)
 
 
 def sync_env_login(settings: Settings, engine: Engine) -> None:

@@ -189,7 +189,7 @@ def test_session_secret_is_required_when_auth_is_on(settings: Settings) -> None:
 def pages(settings: Settings, tmp_path: Path) -> Iterator[tuple[TestClient, FastAPI]]:
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
-    (dist / "index.html").write_text("<!doctype html>")
+    (dist / "index.html").write_text("<!doctype html><title>app</title>")
     (dist / "landing.html").write_text("<!doctype html><title>landing</title>")
     (dist / "assets" / "app.js").write_text("1")
     app = create_app(dataclasses.replace(settings, auth_disabled=False), start_worker=False, web_dist=dist)
@@ -199,7 +199,6 @@ def pages(settings: Settings, tmp_path: Path) -> Iterator[tuple[TestClient, Fast
 
 def test_pages_redirect_to_login_when_signed_out(pages: tuple[TestClient, FastAPI]) -> None:
     client, app = pages
-    assert client.get("/").headers["location"] == "/login?next=%2F"
     r = client.get("/calls/abc", params={"tab": "2"})
     assert r.status_code == 302 and r.headers["location"] == "/login?next=%2Fcalls%2Fabc%3Ftab%3D2"
     assert client.get("/login").status_code == 200
@@ -212,8 +211,30 @@ def test_landing_page_is_public_and_the_app_behind_it_is_not(pages: tuple[TestCl
     client, _ = pages
     r = client.get("/landing.html")
     assert r.status_code == 200 and "landing" in r.text
-    assert client.get("/").status_code == 302          # the app itself still asks for a sign-in
+    assert r.headers["cache-control"] == "no-cache"    # a rebuild renames the files it points at
+    assert client.get("/calls").status_code == 302     # the app itself still asks for a sign-in
     assert client.get("/api/calls").status_code == 401
+
+
+def test_home_is_the_landing_page_signed_out_and_the_app_signed_in(pages: tuple[TestClient, FastAPI]) -> None:
+    client, app = pages
+    r = client.get("/")
+    assert r.status_code == 200 and "landing" in r.text
+    assert r.headers["cache-control"] == "no-cache" and r.headers["vary"] == "Cookie"
+    assert client.get("/", params={"utm": "x"}).status_code == 200
+    sign_in(client, app)
+    r = client.get("/")
+    assert r.status_code == 200 and "<title>app</title>" in r.text
+    assert "landing" in client.get("/landing.html").text    # still reachable once signed in
+
+
+def test_home_asks_for_a_sign_in_when_the_build_has_no_landing_page(settings: Settings, tmp_path: Path) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<!doctype html>")
+    app = create_app(dataclasses.replace(settings, auth_disabled=False), start_worker=False, web_dist=dist)
+    with TestClient(app, base_url="https://testserver", follow_redirects=False) as client:
+        assert client.get("/").headers["location"] == "/login?next=%2F"
 
 
 # ---- CLI -----------------------------------------------------------------------------
