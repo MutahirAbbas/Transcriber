@@ -190,6 +190,7 @@ def pages(settings: Settings, tmp_path: Path) -> Iterator[tuple[TestClient, Fast
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
     (dist / "index.html").write_text("<!doctype html>")
+    (dist / "landing.html").write_text("<!doctype html><title>landing</title>")
     (dist / "assets" / "app.js").write_text("1")
     app = create_app(dataclasses.replace(settings, auth_disabled=False), start_worker=False, web_dist=dist)
     with TestClient(app, base_url="https://testserver", follow_redirects=False) as c:
@@ -205,6 +206,14 @@ def test_pages_redirect_to_login_when_signed_out(pages: tuple[TestClient, FastAP
     assert client.get("/assets/app.js").status_code == 200
     sign_in(client, app)
     assert client.get("/calls/abc").status_code == 200
+
+
+def test_landing_page_is_public_and_the_app_behind_it_is_not(pages: tuple[TestClient, FastAPI]) -> None:
+    client, _ = pages
+    r = client.get("/landing.html")
+    assert r.status_code == 200 and "landing" in r.text
+    assert client.get("/").status_code == 302          # the app itself still asks for a sign-in
+    assert client.get("/api/calls").status_code == 401
 
 
 # ---- CLI -----------------------------------------------------------------------------

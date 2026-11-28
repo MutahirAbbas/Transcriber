@@ -99,6 +99,12 @@ through the pipeline, without re-transcribing:
 python scripts/import_processed.py                 # results/processed/*.json → DB (redacted, idempotent)
 ```
 
+**Landing page.** `web/landing.html` is a second page in the same Vite build
+(`web/src/landing/`), public and separate from the app: http://localhost:5173/landing.html in
+dev, `/landing.html` on the server, which serves built files without a sign-in. The
+transcription prices it compares live in `web/src/landing/pricing.ts` with the date they were
+checked; re-check both vendors' pricing pages before changing that date.
+
 Tests: `pytest` (backend, no API calls) and `cd web && npm test` (front-end logic).
 
 **Redaction.** Transcripts are redacted before scoring and before anything is

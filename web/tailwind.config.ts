@@ -3,7 +3,7 @@ import type { Config } from 'tailwindcss'
 // Tokens from design/v2 (sampled from the screenshots). `colors` replaces Tailwind's palette
 // entirely, so components can only use these names — no raw hexes.
 export default {
-  content: ['./index.html', './src/**/*.{ts,tsx}'],
+  content: ['./index.html', './landing.html', './src/**/*.{ts,tsx}'],
   theme: {
     colors: {
       transparent: 'transparent',
@@ -25,6 +25,8 @@ export default {
     },
     fontFamily: {
       sans: ['Inter', 'system-ui', 'sans-serif'],
+      // landing page only: headlines set wide, timestamps and figures set narrow (see landing.css)
+      display: ['Archivo', 'Inter', 'system-ui', 'sans-serif'],
       mono: ['ui-monospace', '"SF Mono"', 'Menlo', 'Consolas', 'monospace'],
     },
     fontSize: {
@@ -38,6 +40,10 @@ export default {
       h2: '30px',
       stat: '34px',
       score: ['104px', '1'],
+      // landing page only
+      lede: ['clamp(1.0625rem, 1.25vw, 1.25rem)', '1.5'],
+      title: ['clamp(2rem, 4vw, 3.5rem)', '1.04'],
+      hero: ['clamp(2.5rem, 6.6vw, 6rem)', '1'],
     },
     borderRadius: {
       none: '0',
