@@ -538,6 +538,44 @@ def test_restart_recovery_never_scores_a_finished_call_again(app: FastAPI, setti
     assert (after.overall_score, after.scorer_version, after.finished_at) == (before.overall_score, before.scorer_version, before.finished_at)
 
 
+# ---- the sender asks for a call to be scored again -----------------------------------
+
+def test_the_sender_can_ask_for_a_call_to_be_scored_again_and_the_earlier_score_is_kept(client: TestClient, app: FastAPI, settings: Settings, hand_over) -> None:
+    hand_over("opp1:rec1")
+    _finish(app, settings, "tqc-opp1-rec1")                        # scored by an earlier scorecard
+    first = client.get("/api/ingest/calls/opp1:rec1", headers=H).json()
+    assert first["scorecard"]["version"] == 5 and first["overall_score"] == 36
+    while not app.state.jobs.empty():
+        app.state.jobs.get_nowait()
+
+    asked = client.post("/api/ingest/calls/opp1:rec1/rescore", headers=H)
+    assert asked.status_code == 200 and asked.json() == {"call_id": "tqc-opp1-rec1", "external_id": "opp1:rec1", "status": "scoring", "created": False}
+    assert app.state.jobs.get_nowait() == ("tqc-opp1-rec1", "rescore")
+    again = client.post("/api/ingest/calls/opp1:rec1/rescore", headers=H)       # asked twice while it runs: still one re-score
+    assert again.status_code == 200 and app.state.jobs.empty()
+
+    _finish(app, settings, "tqc-opp1-rec1", Scorer([v6_score()]))
+    now = client.get("/api/ingest/calls/opp1:rec1", headers=H).json()
+    assert now["status"] == "done" and now["scorecard"]["version"] == 6 and now["overall_score"] == 100
+    history = json.loads(_get(app, "tqc-opp1-rec1").score_history)
+    assert [(h["scorer_version"], h["overall_score"]) for h in history] == [("2.abc12345", 36)]
+    assert "tqc-opp1-rec1" not in [p.stem for p in settings.uploads_dir.glob("*")]      # no audio was needed or kept
+
+
+def test_scoring_again_needs_the_key_a_known_call_and_a_transcript(client: TestClient, app: FastAPI, hand_over) -> None:
+    hand_over("opp1:rec1")
+    assert client.post("/api/ingest/calls/opp1:rec1/rescore").status_code == 401
+    assert client.post("/api/ingest/calls/nobody:1/rescore", headers=H).status_code == 404
+    waiting = client.post("/api/ingest/calls/opp1:rec1/rescore", headers=H)     # still waiting for the transcriber: left alone
+    assert waiting.status_code == 200 and waiting.json()["status"] == "queued" and _get(app, "tqc-opp1-rec1").status == CallStatus.queued
+    with Session(app.state.engine) as s:
+        call = s.get(Call, "tqc-opp1-rec1")
+        call.status, call.error = CallStatus.error, "transcription failed"
+        s.add(call)
+        s.commit()
+    assert client.post("/api/ingest/calls/opp1:rec1/rescore", headers=H).status_code == 409
+
+
 # ---- the sale check ------------------------------------------------------------------
 
 def _answer(card: dict, **over: Any) -> dict:

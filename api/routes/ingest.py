@@ -160,6 +160,27 @@ def hand_over(
     return _receipt(row, created=True)
 
 
+# ---- score one call again ----------------------------------------------------------
+
+@router.post("/calls/{external_id}/rescore", dependencies=[Authed])
+def score_again(external_id: str, request: Request, session: SessionDep) -> dict[str, Any]:
+    """The sender asks for a call it handed over to be scored again, with the scorecard and the
+    model in force now. Nothing is transcribed again: the masked transcript is kept. The score it
+    replaces moves to the call's history, and the new one shows up in "what changed"."""
+    call = _by_external_id(session, external_id)
+    if call is None or call.source != SOURCE or call.cancelled_at is not None:
+        raise HTTPException(404, "Call not found")
+    if call.status not in TERMINAL:          # already on its way: asking twice is one re-score
+        return _receipt(call, created=False)
+    if not call.transcript_json:
+        raise HTTPException(409, "This call has no transcript to score again")
+    call.status, call.progress, call.error, call.score_attempts = CallStatus.scoring, 0.95, None, 0
+    session.add(call)
+    session.commit()
+    request.app.state.jobs.put((call.id, "rescore"))
+    return _receipt(call, created=False)
+
+
 # ---- read results back -------------------------------------------------------------
 
 def _review(request: Request, session: Session, call: Call) -> dict[str, Any]:
