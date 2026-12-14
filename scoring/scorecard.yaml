@@ -12,18 +12,30 @@ scoring:
   short_call_stage: get_to_know # a first conversation that never got past this stage: no score
   flag_cap: {if_any: critical, max_score: 50}
 
-# In the script's order.
+# In the script's order. `starts_when` is told to the model, so that where a call got to does not
+# depend on who reads it: two readers once put the same price quote in two different stages, and
+# the score moved by twenty points.
 stages:
-  - {id: opening,        label: "Opening"}
-  - {id: get_to_know,    label: "Get to know them"}
-  - {id: wants,          label: "What they want"}
-  - {id: price_budget,   label: "Price and budget"}
-  - {id: family,         label: "Family"}
-  - {id: making_real,    label: "Making it real"}
-  - {id: health,         label: "Health questions"}
-  - {id: recommendation, label: "The recommendation"}
-  - {id: application,    label: "Moving into the application"}
-  - {id: decision,       label: "Submitting and the decision"}
+  - {id: opening,        label: "Opening",
+     starts_when: "The call begins: the greeting, and finding out who is on the line."}
+  - {id: get_to_know,    label: "Get to know them",
+     starts_when: "The agent asks about the client: who the coverage is for, their state, their age, any coverage they already have, why they are looking now."}
+  - {id: wants,          label: "What they want",
+     starts_when: "The agent asks what the coverage is meant to pay for: burial or cremation, and what that usually costs."}
+  - {id: price_budget,   label: "Price and budget",
+     starts_when: "The agent talks about cost in general (a usual monthly range for the client's age) or asks about the client's budget. No particular plan is on offer yet."}
+  - {id: family,         label: "Family",
+     starts_when: "The agent asks who would handle everything if the client died, and what that would mean for that person."}
+  - {id: making_real,    label: "Making it real",
+     starts_when: "The agent makes the cost of having nothing in place real for this client, with a comparison or an example."}
+  - {id: health,         label: "Health questions",
+     starts_when: "The agent asks about the client's health: conditions, medications, tobacco, height and weight."}
+  - {id: recommendation, label: "The recommendation",
+     starts_when: "The agent puts a particular plan in front of the client: a specific monthly price for a specific coverage amount, or a named carrier. A price for a named amount starts this stage even when the agent calls it an estimate, and however early in the call it comes."}
+  - {id: application,    label: "Moving into the application",
+     starts_when: "The agent starts taking the application: the client's details for the carrier, the payment details, the date of the first payment."}
+  - {id: decision,       label: "Submitting and the decision",
+     starts_when: "The application is sent to the carrier, or the carrier's decision is given."}
 
 # level: must (missing it lowers the score) | good (doing it raises the score, missing it costs nothing)
 # when:  always | comes_up (only on calls where the situation happened)

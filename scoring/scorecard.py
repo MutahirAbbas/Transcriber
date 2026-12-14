@@ -37,6 +37,7 @@ def _problems(card: dict[str, Any]) -> list[str]:
     if len(set(stage_ids)) != len(stage_ids):
         out.append("stage ids must be unique")
     out += [f"stage {s.get('id')} has no label" for s in stages if not s.get("label")]
+    out += [f"stage {s.get('id')} does not say when it starts" for s in stages if not s.get("starts_when")]
 
     moments = card.get("moments") or []
     ids = [m.get("id") for m in moments]

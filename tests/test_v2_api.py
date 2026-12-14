@@ -161,7 +161,7 @@ def test_a_call_is_labelled_by_the_scorecard_that_scored_it(client: TestClient, 
     assert old["scorecard"]["version"] == 5 and old["scorecard"]["labels"]["value_presentation"] == "Value"
     assert old["weakest_label"] == "Compliance" and old["scorecard"]["moments"] == []
     assert new["scorecard"]["version"] == 6 and new["scorecard"]["categories"] == []
-    assert len(new["scorecard"]["moments"]) == 42 and new["scorecard"]["stages"][0] == {"id": "opening", "label": "Opening"}
+    assert len(new["scorecard"]["moments"]) == 42 and (new["scorecard"]["stages"][0]["id"], new["scorecard"]["stages"][0]["label"]) == ("opening", "Opening")
 
 
 def test_time_left_counts_transcribing_and_separating(client: TestClient, app: FastAPI, add_call) -> None:

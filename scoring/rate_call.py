@@ -85,7 +85,7 @@ class CallScorer:
 
     def _build_system(self) -> str:
         card = self.card
-        stages = "\n".join(f"- {s['id']}: {s['label']}" for s in card["stages"])
+        stages = "\n".join(f"- {s['id']} ({s['label']}): {s['starts_when']}" for s in card["stages"])
         when = {"always": "", "comes_up": "; only when it comes up", "order_rule": "; order rule"}
         # the label only: the suggested lines are for people, and never reach the model
         moments = "\n".join(f"- {m['id']} [{m['stage']}{when[m['when']]}]: {m['label']}" for m in card["moments"])
@@ -115,8 +115,11 @@ KIND OF CALL. `call_kind` is one of:
   `starts_at` is the stage this call picks up at (a greeting first does not make it the opening)
 - "not_insurance": the call was not about life insurance (wrong number, a vendor, a test)
 
-STAGES of the script, in order. In `stages`, list each stage the agent actually worked on, with
-the time it starts. A passing mention does not start a stage:
+STAGES of the script, in order, each with what starts it. In `stages`, list each stage the agent
+actually worked on, with the time it starts. A passing mention does not start a stage. A stage
+starts when what is described happens, wherever in the call that is: an agent who quotes a
+specific price in the first minute has started the recommendation, and the stages the script
+puts before it still count as stages of this call that the agent went past:
 {stages}
 
 MOMENTS. Answer every one of these, once, by its id:

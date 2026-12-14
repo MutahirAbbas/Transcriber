@@ -498,6 +498,16 @@ def test_the_request_lists_every_moment_and_no_suggested_line(scorer: CallScorer
     assert "never give a score" in scorer.system and "neither required nor a plus" in scorer.system
 
 
+def test_the_request_says_when_each_stage_starts_so_a_quote_has_one_home(scorer: CallScorer) -> None:
+    for stage in CARD["stages"]:
+        assert f"- {stage['id']} ({stage['label']}): {stage['starts_when']}" in scorer.system
+    recommendation = next(s for s in CARD["stages"] if s["id"] == "recommendation")["starts_when"]
+    assert "a specific monthly price for a specific coverage amount" in recommendation and "a named carrier" in recommendation
+    price = next(s for s in CARD["stages"] if s["id"] == "price_budget")["starts_when"]
+    assert "usual monthly range" in price and "No particular plan is on offer yet" in price
+    assert "has started the recommendation" in scorer.system
+
+
 def with_plan(plan: Any) -> TranscriptResult:
     res = copy.copy(RES)
     res.plan_type = plan      # type: ignore[attr-defined]

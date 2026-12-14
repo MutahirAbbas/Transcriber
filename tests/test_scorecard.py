@@ -66,6 +66,7 @@ def test_the_frozen_version_5_still_loads() -> None:
     (lambda c: c["moments"][0].pop("label"), "no label"),
     (lambda c: c["moments"][0].update(weight=0), "weight"),
     (lambda c: c["stages"].append(dict(c["stages"][0])), "stage ids must be unique"),
+    (lambda c: c["stages"][3].pop("starts_when"), "does not say when it starts"),
     (lambda c: c["scoring"].pop("good_lift"), "good_lift"),
     (lambda c: c["scoring"].update(min_musts="five"), "min_musts"),
     (lambda c: c["scoring"].update(short_call_stage="nowhere"), "short_call_stage"),
