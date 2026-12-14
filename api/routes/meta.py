@@ -25,7 +25,7 @@ def _agent(a: Agent) -> dict[str, Any]:
 @router.get("/stats")
 def stats(request: Request, session: SessionDep) -> dict[str, Any]:
     card = request.app.state.scorecard
-    stats = repo.week_stats(session, date.today(), card.categories)
+    stats = repo.week_stats(session, date.today(), card.categories, version=card.version)
     return {
         **stats,
         "target_score": card.target_score,

@@ -82,7 +82,37 @@ function ScoreLine({ call }: { call: CallDetail }) {
   return <p className="m-0 text-muted">{parts.join(' · ')}</p>
 }
 
+const NO_SCORE: Record<string, string> = {
+  not_insurance: 'The call was not about life insurance.',
+  too_short: 'The call never got past “Get to know them”.',
+  too_few_musts: 'Too few of the script’s must-do steps applied to score it.',
+}
+
+/** Scorecard 6: one tile per stage of the script, with the must-do steps done out of those that applied. */
+function StageTiles({ call }: { call: CallDetail }) {
+  return (
+    <ul className="m-0 p-0 list-none grid grid-cols-2 min-[440px]:grid-cols-3 xl:grid-cols-5 gap-2">
+      {(call.score?.stage_results ?? []).map((s) => {
+        const reached = s.musts_applied > 0 || s.goods_applied > 0 || s.started
+        const share = s.musts_applied ? s.musts_done / s.musts_applied : null
+        return (
+          <li key={s.stage} className="rounded-tile border px-4 py-3 flex flex-col gap-1.5 min-w-0 bg-surface border-border">
+            <span className="text-md truncate text-muted" title={s.label}>{s.label}</span>
+            <span className="text-[20px] leading-none font-medium tracking-snug">
+              {!reached ? <span className="text-muted font-normal text-md">Not reached</span>
+                : s.musts_applied ? <>{s.musts_done}<span className="text-sm font-normal tracking-normal text-muted"> of {s.musts_applied}</span></>
+                  : <span className="text-muted font-normal text-md">No must-do steps</span>}
+            </span>
+            {share != null && <Bar value={share} className={share < 0.5 ? 'bg-rust' : 'bg-muted'} />}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
 function CategoryTiles({ call }: { call: CallDetail }) {
+  if (call.score?.stage_results?.length) return <StageTiles call={call} />
   const { categories, labels } = call.scorecard
   const scores = call.score?.scores ?? {}
   const values = categories.flatMap((c) => (scores[c] ? [scores[c]!.score] : []))
@@ -149,7 +179,12 @@ function Header({ call, actions }: { call: CallDetail; actions: React.ReactNode 
   return (
     <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
       <div className="lg:w-[260px] shrink-0 flex flex-col gap-3">
-        {working || score == null ? (
+        {!working && score == null && call.status === 'done' && call.score?.no_score_reason ? (
+          <div className="flex flex-col gap-2 py-3">
+            <span className="text-h3 font-medium tracking-snug">No score</span>
+            <p className="m-0 text-muted">{NO_SCORE[call.score.no_score_reason] ?? 'This call was not scored.'}</p>
+          </div>
+        ) : working || score == null ? (
           <div className="flex flex-col gap-2 py-3">
             <span className="text-h3 font-medium tracking-snug">{call.status === 'error' ? 'Couldn’t finish' : stageText(call)}</span>
             {call.status === 'error' && <p className="m-0 text-rust break-words">{stageText(call)}</p>}

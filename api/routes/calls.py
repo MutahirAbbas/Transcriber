@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from sqlmodel import Session
 
 from api import derive, leases, repo
+from api.config import card_for
 from api.db import get_session
 from api.media import (
     AUDIO_TYPES, MAX_DURATION_S, MAX_UPLOAD_BYTES, UnreadableAudio, UploadTooLarge, agent_slug_from_filename,
@@ -46,12 +47,15 @@ def _worker_online(request: Request) -> bool | None:
 
 
 def _summaries(request: Request, session: Session, rows: Sequence[tuple[Call, str | None]]) -> list[dict[str, Any]]:
-    card = request.app.state.scorecard
+    cards = request.app.state.scorecards
     timing = repo.timing(session, request.app.state.settings.provider)
     online = _worker_online(request)
-    return [derive.call_summary(c, name, card.categories, labels=card.labels, worker_online=online,
-                                eta_s=repo.eta_s(c, timing))
-            for c, name in rows]
+    out = []
+    for c, name in rows:
+        card = card_for(cards, c.scorer_version)     # a call is labelled by the scorecard that scored it
+        out.append(derive.call_summary(c, name, card.categories, labels=card.labels, worker_online=online,
+                                       eta_s=repo.eta_s(c, timing)))
+    return out
 
 
 # ---- upload ------------------------------------------------------------------------
@@ -155,11 +159,12 @@ def _csv_cell(value: Any) -> Any:
 @router.get("/calls.csv")
 def export_csv(request: Request, session: SessionDep, filter_: FilterParam = "all", q: str | None = None) -> Response:
     rows, _ = repo.list_calls(session, filter_, q, target=request.app.state.scorecard.target_score)
-    card = request.app.state.scorecard
+    cards = request.app.state.scorecards
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["Call", "Uploaded", "Agent", "Outcome", "Length", "Score", "Flags", "Weakest", "Status"])
     for call, name in rows:
+        card = card_for(cards, call.scorer_version)
         s = derive.call_summary(call, name, card.categories, labels=card.labels)
         w.writerow([_csv_cell(v) for v in (
             call.id,
@@ -189,7 +194,7 @@ def get_call(call_id: str, request: Request, session: SessionDep) -> dict[str, A
     call = _get_call(session, call_id)
     transcript = derive.parse_json(call.transcript_json)
     score = derive.parse_json(call.score_json)
-    card = request.app.state.scorecard
+    card = card_for(request.app.state.scorecards, call.scorer_version)   # the version that scored it, not today's
     name = repo.agent_name(session, call.agent_id)
     prev_id, next_id = repo.neighbours(session, call.id)
     return {
@@ -209,12 +214,15 @@ def get_call(call_id: str, request: Request, session: SessionDep) -> dict[str, A
         "score_history": derive.parse_json(call.score_history) or [],
         "prev_id": prev_id,
         "next_id": next_id,
-        "agent_average": repo.agent_average(session, call.agent_id),
+        # scores made by different scorecards are never averaged together
+        "agent_average": repo.agent_average(session, call.agent_id, version=card.version,
+                                            live=request.app.state.scorecard.version),
         "worker_id": call.worker_id,
         "rtf": derive.realtime_factor(transcript),
         "scorecard": {
             "version": card.version, "categories": card.categories, "labels": card.labels,
             "required_phrases": card.required_phrases, "phases": card.phases, "target_score": card.target_score,
+            "stages": card.stages, "moments": card.moments,
         },
     }
 

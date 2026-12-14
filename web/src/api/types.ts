@@ -86,10 +86,28 @@ export interface Score {
   agent_name?: string | null
   call_outcome: Outcome
   summary: string
-  scores: Record<string, { score: number; evidence: string; capped_from?: number }>
-  overall_score: number
+  /** The six categories of scorecard 5 and earlier. Scorecard 6 has none: it reports the script's stages. */
+  scores?: Record<string, { score: number; evidence: string; capped_from?: number }>
+  overall_score: number | null
   work_on_next?: { intro: string; items: string[] }
+  /** Scorecard 6: what the agent did against the script, decided in code. */
+  stage_results?: StageResult[]
+  no_score_reason?: 'not_insurance' | 'too_short' | 'too_few_musts' | null
+  score_before_cap?: number | null
+  ended_at?: string | null
+  recording_cut?: boolean
   _meta?: { scorer_model?: string; requested_model?: string; fallback?: boolean; transcriber?: string }
+}
+
+export interface StageResult {
+  stage: string
+  label: string
+  started: boolean
+  start: string | null
+  musts_done: number
+  musts_applied: number
+  goods_done: number
+  goods_applied: number
 }
 
 export interface CardPhase {

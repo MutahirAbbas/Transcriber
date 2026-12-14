@@ -169,9 +169,10 @@ def test_in_progress_and_stats(client: TestClient, app: FastAPI, add_call) -> No
     add_call("c-old-error", status=CallStatus.error, uploaded_at=utcnow() - timedelta(hours=3))
     assert [c["id"] for c in client.get("/api/calls/in-progress").json()] == ["c-processing"]
     stats = client.get("/api/stats").json()
-    assert stats == {"calls_scored": 3, "avg_score": 64, "compliance_flags": 2, "flagged_calls": 1,
-                     "weakest_category": "objection_handling", "weakest_label": "Objections",
-                     "weakest_avg": stats["weakest_avg"], "in_progress": 1, "target_score": 60}
+    # counted, but made by an earlier scorecard: they are no part of this scorecard's average
+    assert stats == {"calls_scored": 3, "avg_score": None, "compliance_flags": 2, "flagged_calls": 1,
+                     "weakest_category": None, "weakest_label": None,
+                     "weakest_avg": None, "in_progress": 1, "target_score": 60}
 
 
 def test_agents_and_settings(client: TestClient, app: FastAPI, add_call) -> None:

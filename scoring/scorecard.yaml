@@ -1,96 +1,188 @@
-# Final-expense sales call scorecard.
-# This is a STARTER. The real one comes from Leo / the top closers — replace freely.
-# Each category: label, weight (sums to 100) and what a 10 vs a 3 looks like.
-version: 5
+# The sales call scorecard, from the approved TQC script (received 2026-12-14).
+# The model answers each moment yes / no / did-not-come-up with a time. Which moments applied,
+# and every number, are decided in code (scoring/moments.py). Checked by meaning, never exact words.
+# Version 5 (six categories) is frozen in scorecard.v5.yaml, for reading reviews it scored.
+version: 6
 target_score: 60
 
-categories:
-  opening:
-    label: Opening
-    weight: 15
-    description: >
-      Agent introduces self and company clearly, states the reason for the call,
-      confirms they're speaking to the right person, sets a friendly tone within
-      the first 30 seconds.
-  discovery:
-    label: Discovery
-    weight: 20
-    description: >
-      Agent asks about the customer's situation before pitching: age, health,
-      existing coverage, who they want to protect, budget. Listens more than talks
-      in this phase.
-  value_presentation:
-    label: Value
-    weight: 20
-    description: >
-      Agent ties the product to what the customer said they care about (funeral
-      costs, not burdening family). Explains coverage amount, premium, and type
-      (level / graded / guaranteed issue) in plain language.
-  objection_handling:
-    label: Objections
-    weight: 20
-    description: >
-      Agent acknowledges objections (price, "need to think", "talk to my spouse",
-      "already have coverage") without arguing, isolates the real concern, and
-      responds with relevant information or reassurance.
-  compliance:
-    label: Compliance
-    weight: 15
-    description: >
-      Agent states the call is recorded, confirms consent, does not misrepresent
-      the product, does not pressure or use fear tactics, discloses carrier and
-      licensed-agent status where required.
-  close:
-    label: Close
-    weight: 10
-    description: >
-      Agent asks for the sale or next concrete step, handles the application /
-      enrollment handoff smoothly, confirms details back to the customer.
+# Start values, tuned on the trial calls before this version is published.
+scoring:
+  good_lift: 10                 # the most points Goods can add; a missing Good costs nothing
+  min_musts: 5                  # fewer Musts than this applied: no score
+  short_call_stage: get_to_know # a first conversation that never got past this stage: no score
+  flag_cap: {if_any: critical, max_score: 50}
 
-# The ONLY flags the scorer may raise. Anything else is dropped after it answers.
+# In the script's order.
+stages:
+  - {id: opening,        label: "Opening"}
+  - {id: get_to_know,    label: "Get to know them"}
+  - {id: wants,          label: "What they want"}
+  - {id: price_budget,   label: "Price and budget"}
+  - {id: family,         label: "Family"}
+  - {id: making_real,    label: "Making it real"}
+  - {id: health,         label: "Health questions"}
+  - {id: recommendation, label: "The recommendation"}
+  - {id: application,    label: "Moving into the application"}
+  - {id: decision,       label: "Submitting and the decision"}
+
+# level: must (missing it lowers the score) | good (doing it raises the score, missing it costs nothing)
+# when:  always | comes_up (only on calls where the situation happened)
+#        | order_rule (something the agent must not do; judged only once the thing happened)
+# `label` is what a person reads. `try` is the script's own line, shown as the thing to try: it is
+# never sent to the model and never written by it. `try_es` is its Spanish, when one exists.
+moments:
+  # The owner, 2026-12-14: the "Open Care, Final Expense Department" sentence is not judged at all.
+  # A greeting is the must. Giving a name and asking who is on the line is good to do.
+  - {id: greeting, n: 1, stage: opening, level: must, when: always,
+     label: "Greet the caller"}
+  - {id: intro, n: 2, stage: opening, level: good, when: always,
+     label: "Say your name and ask who you are speaking with"}
+  - {id: why_called, n: 3, stage: opening, level: good, when: always,
+     label: "Confirm why the client called",
+     try: "I understand you were calling about the final expense coverage you saw on TV. Is that right?"}
+  - {id: ice_breaker, n: 4, stage: opening, level: good, when: always,
+     label: "Break the ice with something light before the insurance questions",
+     try: "Are you usually the planner in the family, or does somebody else keep everybody in line?"}
+  - {id: dollar_a_day, n: 5, stage: opening, level: must, when: comes_up,
+     label: "When the client brings up a dollar a day: agree, then explain it depends on age, health and amount",
+     try: "Absolutely. Some coverage does start around a dollar a day. The actual amount depends on your age, health, and how much coverage you're looking for."}
+  - {id: phone_check, n: 6, stage: opening, level: good, when: always,
+     label: "Confirm the phone number and that it is a cell phone",
+     try: "I have your phone number as [number]. Is that your cell phone?"}
+
+  - {id: who_for, n: 7, stage: get_to_know, level: must, when: always,
+     label: "Ask who the coverage is for",
+     try: "Is the coverage for you, or are you looking for somebody else?"}
+  - {id: state, n: 8, stage: get_to_know, level: must, when: always,
+     label: "Ask or confirm the state",
+     try: "What state are you in?"}
+  - {id: age, n: 9, stage: get_to_know, level: must, when: always,
+     label: "Ask or confirm the age",
+     try: "And how old are you?"}
+  - {id: term_considered, n: 10, stage: get_to_know, level: good, when: comes_up,
+     label: "For a client 55 or younger, consider or compare Term"}
+  - {id: existing_coverage, n: 11, stage: get_to_know, level: must, when: always,
+     label: "Ask whether they already have life insurance",
+     try: "Do you already have any life insurance in place right now?"}
+  - {id: coverage_amount, n: 12, stage: get_to_know, level: good, when: comes_up,
+     label: "When they have coverage, ask how much and for how long",
+     try: "About how much coverage do you already have?"}
+  - {id: why_now, n: 13, stage: get_to_know, level: must, when: always,
+     label: "Ask why now, and let the client answer",
+     try: "What made you start thinking about getting something in place now?"}
+
+  - {id: burial_or_cremation, n: 14, stage: wants, level: must, when: always,
+     label: "Ask burial or cremation",
+     try: "Would you want a traditional burial or would you rather be cremated?"}
+  - {id: usual_range_checked, n: 15, stage: wants, level: good, when: always,
+     label: "Give the usual range for that choice and check it against what the client had in mind",
+     try: "Does that sound pretty close to what you had in mind, or were you thinking about something different?"}
+
+  - {id: price_early_promised, n: 16, stage: price_budget, level: must, when: comes_up,
+     label: "When the client asks for the price early: promise it, and say you want to understand first",
+     try: "Absolutely, and I'm going to get you the price. I just want to understand what you're trying to accomplish first so I'm not throwing random numbers at you."}
+  - {id: no_quote_before_budget, n: 17, stage: price_budget, level: must, when: order_rule,
+     label: "Give no quote before you know the budget and the need"}
+  - {id: budget_comfortable, n: 18, stage: price_budget, level: must, when: always,
+     label: "Give the usual monthly range for their age and ask if it is comfortable",
+     try: "Is that somewhere within a comfortable range for you?"}
+  - {id: too_high_asked, n: 19, stage: price_budget, level: must, when: comes_up,
+     label: "When the client says it is too high: ask what would be comfortable, without embarrassing them",
+     try: "No problem. What would feel comfortable every month without putting you in a bind?"}
+
+  - {id: who_handles, n: 20, stage: family, level: must, when: always,
+     label: "Ask who would handle everything",
+     try: "God forbid something happened to you unexpectedly, who would be the person handling everything?"}
+  - {id: person_name, n: 21, stage: family, level: must, when: always,
+     label: "Learn that person's name",
+     try: "What's your wife's name?"}
+  - {id: name_used, n: 22, stage: family, level: good, when: always,
+     label: "Use the name afterwards, not \"your beneficiary\""}
+  - {id: without_coverage, n: 23, stage: family, level: must, when: always,
+     label: "Ask what it would look like for that person with nothing in place, then listen",
+     try: "So if something happened to you and nothing was in place, what would that look like for Mary?"}
+  - {id: one_follow_up, n: 24, stage: family, level: good, when: always,
+     label: "Follow with one question that fits the answer, not the whole list",
+     try: "Would she have the money available?"}
+  - {id: how_it_feels, n: 25, stage: family, level: must, when: always,
+     label: "Ask how it would feel to have it taken care of, and let the client say it in their own words",
+     try: "If you knew this was already taken care of and Mary didn't have to worry about finding the money, how would that make you feel?"}
+
+  - {id: cost_made_real, n: 26, stage: making_real, level: good, when: always,
+     label: "Make the cost real for this client, using what the client said",
+     try: "What's easier for a family to come up with unexpectedly, $5,000 or $15,000?"}
+  - {id: tied_to_person, n: 27, stage: making_real, level: good, when: always,
+     label: "Connect it back to the person they named",
+     try: "From everything you've told me about Mary, that's really what we're trying to prevent for her."}
+
+  - {id: health_not_first, n: 28, stage: health, level: must, when: order_rule,
+     label: "Ask the health questions after the conversation has started, not first"}
+  - {id: health_why, n: 29, stage: health, level: good, when: always,
+     label: "Explain why you are asking, and that there is no medical exam",
+     try: "I'm going to ask you a few health questions so I can figure out which company is going to treat you the best. There's no medical exam."}
+
+  - {id: one_solution, n: 30, stage: recommendation, level: must, when: always,
+     label: "Present one solution, not several carriers and prices",
+     try: "The company I'm recommending for you is [Carrier]."}
+  - {id: plan_said_plainly, n: 31, stage: recommendation, level: must, when: always,
+     label: "Say the carrier, the coverage amount and the monthly payment plainly",
+     try: "You'll have [amount] in coverage, and your monthly payment is [amount]."}
+  - {id: plan_type_and_wait, n: 32, stage: recommendation, level: must, when: always,
+     label: "Say the plan type in plain words, and the waiting period if the plan has one"}
+  - {id: tied_to_budget, n: 33, stage: recommendation, level: good, when: always,
+     label: "Tie it back to the person they named and the budget they gave",
+     try: "This gives you the protection we talked about for Mary without putting you outside the budget you gave me."}
+
+  - {id: next_steps, n: 34, stage: application, level: good, when: always,
+     label: "Explain what happens next",
+     try: "We're going to fill out the application and send it over to the insurance company for approval. I'll walk you through everything."}
+  - {id: payment_at_hand, n: 35, stage: application, level: must, when: always,
+     label: "Ask whether the payment information is at hand; if not, when it will be",
+     try: "You'll need access to the payment information the carrier requires. Do you have that available?"}
+  - {id: first_payment_date, n: 36, stage: application, level: good, when: always,
+     label: "Agree the first payment date with the client",
+     try: "If Friday works better, we may be able to set your first payment for Friday."}
+  - {id: why_sensitive, n: 37, stage: application, level: good, when: always,
+     label: "Explain why sensitive information is needed before asking for it",
+     try: "The carrier requires this next part to verify your identity."}
+  - {id: code_coming, n: 38, stage: application, level: good, when: comes_up,
+     label: "Tell the client a verification code is coming by text",
+     try: "They're going to send you a quick verification code by text."}
+
+  - {id: sent_for_decision, n: 39, stage: decision, level: good, when: always,
+     label: "Tell the client the application is being sent for a decision",
+     try: "I'm sending this over to [Carrier] now so we can get their decision."}
+  - {id: read_back, n: 40, stage: decision, level: must, when: always,
+     label: "Read back the carrier, coverage amount, monthly premium, draft date and beneficiary"}
+  - {id: change_explained, n: 41, stage: decision, level: must, when: comes_up,
+     label: "When the carrier changed the plan: explain exactly what changed, and do not open with \"Unfortunately\"",
+     try: "They did approve you. They made an adjustment to the plan based on the health information, so let me explain exactly what they approved."}
+  - {id: understood_check, n: 42, stage: decision, level: good, when: comes_up,
+     label: "After explaining a change, check the client understood",
+     try: "Does that make sense?"}
+
+# The ONLY flags there are. Each waits for a manager. `from_record: true` is raised by code from
+# the sender's own record, never by the model.
 flag_types:
-  # "No recording disclosure" and "No licensed-agent statement" are not flags for now: on the first
-  # five real calls both fired every time, and the notice may be given before the call reaches the
-  # closer. The two phrases are still reported below, so the facts are kept; they raise nothing.
-  - {id: approval_before_uw,        label: "Approval promised before underwriting", severity: critical}
-  - {id: agent_handled_esign,       label: "Agent handled the customer's e-signature or code", severity: critical}
-  - {id: ignored_end_request,       label: "Continued after a request to end the call", severity: critical}
-  - {id: carrier_after_payment,     label: "Carrier named after payment data",     severity: major}
-  - {id: health_answer_prejudged,   label: "Health answer pre-judged or misrecorded", severity: major}
-  - {id: pressure_tactics,          label: "Fear, shame or pressure tactics",      severity: major}
+  - {id: approval_before_uw,           label: "Approval promised before the carrier decided",        severity: critical}
+  - {id: agent_handled_esign,          label: "Agent handled the client's e-signature or code",      severity: critical}
+  - {id: ignored_end_request,          label: "Carried on after the client asked to end the call",   severity: critical}
+  - {id: waiting_period_played_down,   label: "A waiting period or a change in benefits was denied or played down", severity: critical}
+  - {id: waiting_period_not_explained, label: "Waiting period not explained, and the record says the plan has one", severity: major, from_record: true}
+  - {id: health_answer_prejudged,      label: "Health answer pre-judged or recorded differently from what was said", severity: major}
+  - {id: pressure_tactics,             label: "Shamed the client, or kept pushing after a clear no", severity: major}
+  - {id: carrier_after_payment,        label: "Carrier named only after the payment details were taken", severity: major}
 
-# The ONLY habits the scorer may name on a "coach" finding. `label` is what the agent reads.
-# `try` is the approved line the agent is shown (never written by the model); `try_es` its
-# Spanish. DRAFTS: Leo rewrites the lines. No line may make a claim about a product.
-# `other` is for anything else worth a manager's eye: it is never counted as a habit.
-coach_types:
-  - {id: slow_opening,              category: opening,            label: "Say who you are and why you are calling in the first 30 seconds"}
-  - {id: no_right_person_check,     category: opening,            label: "Check you are speaking to the right person"}
-  - {id: quoted_before_budget,      category: discovery,          label: "Ask about budget before you quote",
-     try: "Before I show you plans, what would feel comfortable each month?"}
-  - {id: skipped_existing_coverage, category: discovery,          label: "Ask what coverage they already have",
-     try: "Do you have any life insurance in place today?"}
-  - {id: skipped_who_to_protect,    category: discovery,          label: "Ask who they want to protect",
-     try: "Who would be handling things for you when the time comes?"}
-  - {id: talked_over_customer,      category: discovery,          label: "Let the customer finish before you answer"}
-  - {id: plan_not_tied_to_need,     category: value_presentation, label: "Tie the plan to what the customer told you"}
-  - {id: plan_type_unclear,         category: value_presentation, label: "Say the plan type and any waiting period in plain words"}
-  - {id: dodged_price_question,     category: objection_handling, label: "Answer the price question directly"}
-  - {id: argued_with_objection,     category: objection_handling, label: "Acknowledge the concern before you answer it",
-     try: "That makes sense. Can I ask what part worries you most?"}
-  - {id: spouse_not_offered_3way,   category: objection_handling, label: "Offer a three-way call when a spouse is mentioned",
-     try: "Would it help to get them on the line with us now?"}
-  - {id: callback_without_time,     category: close,              label: "Give every callback a day and a time",
-     try: "Does Thursday at 4 work, or is Friday morning better?"}
-  - {id: no_ask_for_sale,           category: close,              label: "Ask for the next step",
-     try: "Shall we get the application started?"}
-  - {id: details_not_read_back,     category: close,              label: "Read the details back before you finish",
-     try: "Let me read that back to make sure I have it right."}
-  - {id: other,                     category: general,            label: "Something else worth coaching"}
+# Facts the sender's record may state about a call. Only values on `known` are accepted.
+record_facts:
+  plan_type:
+    waiting_period: [fe_graded, fe_modified, guaranteed_issue]
+    known: [fe_level, fe_graded, fe_modified, guaranteed_issue, preferred, standard, sub_standard,
+            senior_choice_immediate, term, whole_life, add]
+    labels: {fe_graded: "Graded", fe_modified: "Modified", guaranteed_issue: "Guaranteed issue"}
 
 # Asked only about calls that ended in a sale: facts about the sale that may tell whether the
-# customer keeps the policy. The scorer answers yes / no / unclear for each and never predicts;
-# what these answers mean is worked out later from what really happened to each policy.
+# customer keeps the policy. The scorer answers yes / no / unclear for each and never predicts.
 retention_signals:
   - {id: confirmed_amount,      label: "The customer repeated or confirmed the monthly amount"}
   - {id: said_affordable,       label: "The customer said the amount is comfortable"}
@@ -103,19 +195,7 @@ retention_signals:
   - {id: unsure_at_close,       label: "The customer sounded unsure or rushed at the close"}
   - {id: details_read_back,     label: "The agent read the details back before finishing"}
 
-# Reported on every call: said or not, and when. A phrase with a `flag` raises it when missing;
-# one without only reports.
+# Reported on every call: said or not, and when. They raise nothing.
 required_phrases:
   - {phrase: "recorded line",  before_personal_data: true}
   - {phrase: "licensed agent", before_personal_data: true}
-
-# Order of the phase bar; each maps to the category its label shows.
-phases:
-  - {id: opening,     label: "Opening",     category: opening}
-  - {id: discovery,   label: "Discovery",   category: discovery}
-  - {id: value,       label: "Value",       category: value_presentation}
-  - {id: application, label: "Application", category: compliance}
-  - {id: objections,  label: "Objections",  category: objection_handling}
-  - {id: close,       label: "Close",       category: close}
-
-compliance_cap: {if_any: critical, max_score: 3}

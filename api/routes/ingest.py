@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from api import derive, repo
+from api.config import card_for
 from api.db import get_session
 from api.media import (
     MAX_DURATION_S, MAX_UPLOAD_BYTES, UnreadableAudio, UploadTooLarge, audio_ext, probe_strict, rewrite_audio,
@@ -32,6 +33,9 @@ SessionDep = Annotated[Session, Depends(get_session)]
 SOURCE = "tqc"
 _EXTERNAL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
 MAX_META_BYTES = 4_000
+# What a scorecard 6 review adds to the ones before it. The sender stores them as they are.
+REVIEW_V6_FIELDS = ("call_kind", "starts_at", "moments", "stage_results", "ended_at", "recording_cut", "score_before_cap",
+                    "no_score_reason", "work_on", "listening", "offered_coverage_usd", "record_facts")
 MIN_CLIP_S = 5.0
 CHANGES_MAX = 100
 
@@ -160,7 +164,7 @@ def hand_over(
 
 def _review(request: Request, session: Session, call: Call) -> dict[str, Any]:
     """Everything the sender stores, so its own pages work when this service is off."""
-    card = request.app.state.scorecard
+    card = card_for(request.app.state.scorecards, call.scorer_version)   # the version that scored it, not today's
     score = derive.usable_score(derive.parse_json(call.score_json)) if call.status == CallStatus.done else None
     transcript = derive.parse_json(call.transcript_json) if score else None
     meta = (score or {}).get("_meta") or {}
@@ -182,7 +186,7 @@ def _review(request: Request, session: Session, call: Call) -> dict[str, Any]:
         **out,
         "scored_at": _iso(call.scored_at),
         "overall_score": call.overall_score,
-        "scores": score.get("scores"),
+        "scores": score.get("scores"),          # the six categories of scorecard 5 and earlier; none after
         "summary": score.get("summary"),
         "call_outcome": score.get("call_outcome"),
         "agent_name_heard": score.get("agent_name"),
@@ -209,14 +213,9 @@ def _review(request: Request, session: Session, call: Call) -> dict[str, Any]:
             "score_attempts": call.score_attempts,
         },
         # a copy of the names in force when it was scored, so the sender never needs this service to label them
-        "scorecard": {
-            "version": card.version, "target_score": card.target_score,
-            "categories": [{"id": key, "label": card.labels.get(key, key), "weight": card.weights.get(key)}
-                           for key in card.categories],
-            "phases": card.phases, "required_phrases": card.required_phrases,
-            "flag_types": card.flag_types, "coach_types": card.coach_types, "compliance_cap": card.compliance_cap,
-            "retention_signals": card.retention_signals,
-        },
+        "scorecard": card.copy_for_review(),
+        # scorecard 6: what the agent did and missed against the script, decided in code (scoring.moments)
+        **{key: score.get(key) for key in REVIEW_V6_FIELDS if key in score},
     }
 
 

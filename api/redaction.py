@@ -166,7 +166,10 @@ def redact_transcript_dict(d: dict) -> dict:
 
 # Structural fields the UI relies on verbatim; _meta is ours, not call content.
 _SCORE_KEEP = {"timestamp", "start", "agent_speaker", "agent_name", "call_outcome", "phase", "kind", "flag_type",
-               "severity", "label", "phrase", "plan_type", "_meta"}
+               "severity", "label", "phrase", "plan_type", "_meta",
+               # scorecard v6: ids, results and the scorecard's own wording. `note` and `text` are the model's and are not here.
+               "id", "result", "stage", "call_kind", "starts_at", "ended_at", "no_score_reason", "work_on",
+               "work_on_next", "coach_type", "better", "answer", "callback_set", "record_facts"}
 
 
 def redact_score(score: dict) -> dict:

@@ -199,6 +199,7 @@ class Worker:
                 return
             transcript = derive.parse_json(call.transcript_json)
             known_sale = call.known_sale
+            external_meta = call.external_meta
         if transcript is None:
             raise ValueError("No transcript to score")
         if self._cancelled(call_id):
@@ -207,6 +208,9 @@ class Worker:
         res = result_from_dict(transcript, call_id)
         if known_sale:
             res.known_sale = True    # type: ignore[attr-defined]  # read by the scorer; not part of the stored transcript
+        # a fact from the sender's record; the scorer accepts it only if its scorecard knows the value
+        meta = derive.parse_json(external_meta)
+        res.plan_type = meta.get("plan_type") if isinstance(meta, dict) else None    # type: ignore[attr-defined]
         self._save(call_id, transcript, self.scorer.score(res))
 
     def _save(self, call_id: str, transcript: dict, score: dict, waveform: list[float] | None = None) -> None:

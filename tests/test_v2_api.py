@@ -138,7 +138,30 @@ def test_stats_count_in_progress_but_not_cancelled(client: TestClient, app: Fast
         s.commit()
     stats = client.get("/api/stats").json()
     assert stats["in_progress"] == 1 and stats["flagged_calls"] == 1 and stats["compliance_flags"] == 2
-    assert stats["weakest_label"] == "Compliance" and stats["weakest_avg"] == 1.0
+    assert stats["weakest_label"] is None and stats["weakest_avg"] is None      # no categories on the live scorecard
+
+
+def test_scores_from_two_scorecards_are_never_averaged_together(client: TestClient, app: FastAPI) -> None:
+    josh = agent(app, "Josh")
+    live = f"{app.state.scorecard.version}.abc12345"
+    scored(app, "old1", v2_score(overall=20), agent_id=josh)
+    scored(app, "old2", v2_score(overall=40), agent_id=josh)
+    scored(app, "new1", v2_score(overall=80, _meta={"scorer_version": live}), agent_id=josh)
+    scored(app, "new2", v2_score(overall=90, _meta={"scorer_version": live}), agent_id=josh)
+    stats = client.get("/api/stats").json()
+    assert stats["calls_scored"] == 4 and stats["avg_score"] == 85
+    assert client.get("/api/calls/new1").json()["agent_average"] == 85
+    assert client.get("/api/calls/old1").json()["agent_average"] == 30
+
+
+def test_a_call_is_labelled_by_the_scorecard_that_scored_it(client: TestClient, app: FastAPI) -> None:
+    scored(app, "old", v2_score())
+    scored(app, "new", v2_score(_meta={"scorer_version": f"{app.state.scorecard.version}.abc12345"}))
+    old, new = (client.get(f"/api/calls/{call_id}").json() for call_id in ("old", "new"))
+    assert old["scorecard"]["version"] == 5 and old["scorecard"]["labels"]["value_presentation"] == "Value"
+    assert old["weakest_label"] == "Compliance" and old["scorecard"]["moments"] == []
+    assert new["scorecard"]["version"] == 6 and new["scorecard"]["categories"] == []
+    assert len(new["scorecard"]["moments"]) == 42 and new["scorecard"]["stages"][0] == {"id": "opening", "label": "Opening"}
 
 
 def test_time_left_counts_transcribing_and_separating(client: TestClient, app: FastAPI, add_call) -> None:

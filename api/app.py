@@ -13,7 +13,7 @@ from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
 from api.auth import Auth, normalize_email, require_user
-from api.config import ROOT, Settings, load_scorecard, load_settings  # loads .env — keep before pipeline imports
+from api.config import ROOT, Settings, load_scorecard, load_scorecards, load_settings  # loads .env — keep before pipeline imports
 from api.db import make_engine
 from api.leases import LeaseReaper
 from api.ratelimit import RateLimiter
@@ -121,7 +121,8 @@ def create_app(
     app.state.auth = Auth(settings.session_secret, enabled=settings.auth_enabled)
     app.state.engine = make_engine(settings.db_path)
     sync_env_login(settings, app.state.engine)
-    app.state.scorecard = load_scorecard(settings.scorecard_path)
+    app.state.scorecard = load_scorecard(settings.scorecard_path)             # the one calls are scored with
+    app.state.scorecards = load_scorecards(settings.scorecard_path)           # every version a stored review may carry
     app.state.jobs = queue.Queue()                      # (call_id, "full" | "rescore")
     app.state.transcriber_info = transcriber_info(settings.provider, settings.worker_mode)
 

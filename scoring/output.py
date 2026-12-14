@@ -1,8 +1,9 @@
 """The rules on the scorer's answer, enforced in code after the model replies.
 
 `normalize_score` is pure: anything structurally wrong raises ScoreInvalid (the call goes to
-`error` and Re-score retries). Things the scorecard decides, like which flags exist, the overall
-score and the compliance cap, are decided here and never taken from the model.
+`error` and Re-score retries). The model says what it heard: yes / no / did-not-come-up for each
+moment of the script, and which stages started. Which moments applied, the score, the cap, the
+things to work on and which flags exist are decided here and never taken from the model.
 """
 from __future__ import annotations
 
@@ -12,13 +13,20 @@ import re
 from collections.abc import Collection
 from typing import Any
 
+from scoring import moments as rules
+from scoring.listening import discovery_talk_share
+
 log = logging.getLogger(__name__)
 
 OUTCOMES = ("sale", "callback", "no_sale", "not_interested", "wrong_number", "unclear")
 PLAN_TYPES = ("level", "graded", "guaranteed_issue", "unknown")
 KINDS = ("flag", "coach", "good")
-MAX_COACH = 8
-MAX_WORK_ITEMS = 6
+MAX_GOOD = 5
+MAX_NOTE = 300
+CUT_AT_S = 3590          # the dialer stops a recording at 59:59
+END_SLACK_S = 5          # a time may round a little past the end of the audio
+FOLLOWED = ("yes", "mostly", "no", "unclear")
+CALLBACK = ("yes", "no", "na")
 MAX_AGE = 130
 MAX_USD = 10_000_000
 
@@ -91,32 +99,23 @@ def _sale(value: Any, outcome: str) -> dict[str, Any] | None:
     }
 
 
-def _scores(value: Any, card: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    if not isinstance(value, dict):
-        raise ScoreInvalid("scores missing")
-    out: dict[str, dict[str, Any]] = {}
-    for key in card["categories"]:
-        entry = value.get(key)
-        score = entry.get("score") if isinstance(entry, dict) else None
-        if not isinstance(score, int) or isinstance(score, bool) or not 1 <= score <= 10:
-            raise ScoreInvalid(f"scores.{key}: must be a whole number from 1 to 10")
-        out[key] = {"score": score, "evidence": _text(entry.get("evidence"), f"scores.{key}.evidence")}
-    return out
-
-
-def _findings(value: Any, card: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
-    """Valid findings in time order, and how many flags were dropped for an unknown type."""
+def _findings(value: Any, card: dict[str, Any]) -> tuple[list[dict[str, Any]], int, int]:
+    """Flags and good moments in the model's answer, how many flags were dropped for a type the
+    scorecard does not let it raise, and how many coaching notes were dropped: coaching is made
+    here from the missed moments, in the scorecard's words, never the model's."""
     if not isinstance(value, list):
         raise ScoreInvalid("findings missing")
-    flag_types = {f["id"]: f for f in card["flag_types"]}
-    coach_types = {c["id"]: c for c in card.get("coach_types") or []}
+    flag_types = {f["id"]: f for f in card["flag_types"] if not f.get("from_record")}
     out: list[dict[str, Any]] = []
-    dropped = coaches = 0
+    dropped = coaches = goods = 0
     for i, f in enumerate(value):
         where = f"findings[{i}]"
         if not isinstance(f, dict) or f.get("kind") not in KINDS:
             raise ScoreInvalid(f"{where}: kind must be one of {', '.join(KINDS)}")
         kind = f["kind"]
+        if kind == "coach":
+            coaches += 1
+            continue
         item: dict[str, Any] = {
             "kind": kind,
             "category": _opt_str(f.get("category")) or ("compliance" if kind == "flag" else "general"),
@@ -129,21 +128,14 @@ def _findings(value: Any, card: dict[str, Any]) -> tuple[list[dict[str, Any]], i
                 dropped += 1
                 continue
             item.update(flag_type=flag["id"], severity=flag["severity"], label=flag["label"])
-        elif kind == "coach":
-            coaches += 1
-            if coaches > MAX_COACH:
+        else:
+            goods += 1
+            if goods > MAX_GOOD:
                 continue
-            item["better"] = _text(f.get("better"), f"{where}.better")
-            if coach_types:
-                # a habit the scorecard doesn't list is kept as "other", so it is never counted as one
-                habit = coach_types.get(f.get("coach_type")) or coach_types["other"]
-                item.update(coach_type=habit["id"], label=habit["label"])
-                if habit["id"] != "other":
-                    item["category"] = habit["category"]   # the scorecard's, not the model's guess
         out.append(item)
     if dropped:
         log.warning("scorer raised %d flag(s) outside flag_types; dropped", dropped)
-    return out, dropped
+    return out, dropped, coaches
 
 
 def _required_phrases(value: Any, card: dict[str, Any]) -> list[dict[str, Any]]:
@@ -184,21 +176,7 @@ def _missing_phrase_flags(phrases: list[dict[str, Any]], findings: list[dict[str
     return added
 
 
-def _phases(value: Any, card: dict[str, Any]) -> list[dict[str, str]]:
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise ScoreInvalid("phases must be a list")
-    known = {p["id"] for p in card["phases"]}
-    out = []
-    for i, p in enumerate(value):
-        if not isinstance(p, dict) or p.get("phase") not in known:
-            raise ScoreInvalid(f"phases[{i}]: unknown phase")
-        out.append({"phase": p["phase"], "start": _mmss(p.get("start"), f"phases[{i}]")})
-    return sorted(out, key=lambda p: timestamp_s(p["start"]))    # stable: a repeat phase keeps its place
-
-
-ANSWERS = ("yes", "no", "unclear")
+SALE_ANSWERS = ("yes", "no", "unclear")
 
 
 def _retention(value: Any, card: dict[str, Any], outcome: str, known_sale: bool = False) -> list[dict[str, Any]] | None:
@@ -212,7 +190,7 @@ def _retention(value: Any, card: dict[str, Any], outcome: str, known_sale: bool 
     out = []
     for signal in signals:
         entry = given.get(signal["id"]) or {}
-        answer = entry.get("answer") if entry.get("answer") in ANSWERS else "unclear"
+        answer = entry.get("answer") if entry.get("answer") in SALE_ANSWERS else "unclear"
         stamp = None
         if answer != "unclear" and isinstance(entry.get("timestamp"), str):
             try:
@@ -223,62 +201,180 @@ def _retention(value: Any, card: dict[str, Any], outcome: str, known_sale: bool 
     return out
 
 
-def _work_on_next(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict) or not isinstance(value.get("items"), list):
-        raise ScoreInvalid("work_on_next missing")
-    items = [_text(item, "work_on_next.items") for item in value["items"]][:MAX_WORK_ITEMS]
-    return {"intro": _text(value.get("intro"), "work_on_next.intro"), "items": items}
+def _stage_starts(value: Any, card: dict[str, Any]) -> dict[str, str]:
+    """Stage id → when it first started. A stage the scorecard does not have is left out."""
+    known = {s["id"] for s in card["stages"]}
+    out: dict[str, str] = {}
+    for entry in value if isinstance(value, list) else []:
+        if not isinstance(entry, dict) or entry.get("stage") not in known:
+            continue
+        try:
+            start = _mmss(entry.get("start"), "stages")
+        except ScoreInvalid:
+            continue
+        stage = entry["stage"]
+        if stage not in out or timestamp_s(start) < timestamp_s(out[stage]):
+            out[stage] = start
+    return out
 
 
-def overall(scores: dict[str, dict[str, Any]], card: dict[str, Any]) -> int:
-    """Sum of score/10 × weight, rounding halves up, in whole numbers so it can't drift."""
-    total = sum(scores[key]["score"] * cat["weight"] for key, cat in card["categories"].items())
-    return (total + 5) // 10
-
-
-def apply_compliance_cap(scores: dict[str, dict[str, Any]], findings: list[dict[str, Any]],
-                         card: dict[str, Any]) -> None:
-    cap = card["compliance_cap"]
-    if any(f["kind"] == "flag" and f.get("severity") == cap["if_any"] for f in findings):
-        entry = scores["compliance"]
-        if entry["score"] > cap["max_score"]:
-            entry["capped_from"] = entry["score"]
-            entry["score"] = cap["max_score"]
-
-
-def normalize_score(data: Any, card: dict[str, Any], speakers: Collection[str] = (), known_sale: bool = False) -> dict[str, Any]:
+def _inside(ts: Any, duration_s: float) -> str | None:
+    """A time in the call, or None: malformed, or past the end of the audio."""
+    if not isinstance(ts, str):
+        return None
     try:
-        return _normalize(data, card, speakers, known_sale)
+        stamp = _mmss(ts, "moment")
+    except ScoreInvalid:
+        return None
+    return None if duration_s > 0 and timestamp_s(stamp) > duration_s + END_SLACK_S else stamp
+
+
+def _answers(value: Any, card: dict[str, Any], duration_s: float) -> dict[str, dict[str, Any]]:
+    """Exactly one answer for every moment on the scorecard. A moment skipped, repeated or made up
+    is retried rather than guessed: a guess either way would mark an agent for nothing, or hide a miss."""
+    if not isinstance(value, list):
+        raise ScoreInvalid("moments missing")
+    known = {m["id"] for m in card["moments"]}
+    out: dict[str, dict[str, Any]] = {}
+    for i, entry in enumerate(value):
+        where = f"moments[{i}]"
+        if not isinstance(entry, dict) or entry.get("id") not in known:
+            raise ScoreInvalid(f"{where}: not a moment on the scorecard")
+        if entry["id"] in out:
+            raise ScoreInvalid(f"{where}: answered twice")
+        if entry.get("answer") not in rules.ANSWERS:
+            raise ScoreInvalid(f"{where}: answer must be one of {', '.join(rules.ANSWERS)}")
+        stamp = _inside(entry.get("timestamp"), duration_s)
+        if entry["answer"] == "yes" and stamp is None:
+            raise ScoreInvalid(f"{where}: a yes needs the time it happened")
+        note = _opt_str(entry.get("note"))
+        out[entry["id"]] = {"answer": entry["answer"], "timestamp": stamp, "note": note[:MAX_NOTE] if note else None}
+    if len(out) != len(known):
+        raise ScoreInvalid(f"moments: {len(known) - len(out)} of {len(known)} have no answer")
+    return out
+
+
+def _listening(value: Any, duration_s: float) -> dict[str, Any]:
+    given = value if isinstance(value, dict) else {}
+    followed = given.get("followed_client") if isinstance(given.get("followed_client"), dict) else {}
+    answer = followed.get("answer") if followed.get("answer") in FOLLOWED else "unclear"
+    stamps = [s for s in (_inside(t, duration_s) for t in followed.get("timestamps") or [] if isinstance(t, str)) if s][:2] \
+        if isinstance(followed.get("timestamps"), list) else []
+    callback = given.get("callback_set") if given.get("callback_set") in CALLBACK else "na"
+    return {"followed_client": {"answer": answer, "timestamps": stamps}, "callback_set": callback}
+
+
+def _seconds(starts: dict[str, str], stage: str) -> float | None:
+    return float(timestamp_s(starts[stage])) if stage in starts else None
+
+
+def normalize_score(data: Any, card: dict[str, Any], speakers: Collection[str] = (), known_sale: bool = False, *,
+                    segments: Collection[Any] = (), duration_s: float = 0.0, plan_type: str | None = None) -> dict[str, Any]:
+    try:
+        return _normalize(data, card, speakers, known_sale, segments, duration_s, plan_type)
     except (TypeError, OverflowError, AttributeError):   # a list where a string belongs, and the like
         raise ScoreInvalid("answer has the wrong shape") from None
 
 
-def _normalize(data: Any, card: dict[str, Any], speakers: Collection[str], known_sale: bool = False) -> dict[str, Any]:
+def _normalize(data: Any, card: dict[str, Any], speakers: Collection[str], known_sale: bool,
+               segments: Collection[Any], duration_s: float, plan_type: str | None) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ScoreInvalid("answer is not a JSON object")
     outcome = data.get("call_outcome")
     if outcome not in OUTCOMES:
         raise ScoreInvalid("call_outcome is not one of the allowed values")
+    call_kind = data.get("call_kind")
+    if call_kind not in rules.CALL_KINDS:
+        raise ScoreInvalid("call_kind is not one of the allowed values")
     agent_speaker = _opt_str(data.get("agent_speaker"))
-    scores = _scores(data.get("scores"), card)
-    findings, dropped = _findings(data.get("findings"), card)
+    agent_speaker = agent_speaker if agent_speaker in speakers else None
+    stage_ids = [s["id"] for s in card["stages"]]
+    starts_at = data.get("starts_at") if call_kind == "follow_up" and data.get("starts_at") in stage_ids else None
+    starts = _stage_starts(data.get("stages"), card)
+    answers = _answers(data.get("moments"), card, duration_s)
+    # An order rule answered yes or no says the thing happened (a price was quoted, a health question
+    # was asked), so its stage started, listed or not. The stage list alone proved unsteady: the
+    # same call listed "Health questions" on one run and left it out on the next.
+    for m in card["moments"]:
+        given = answers[m["id"]]
+        if m["when"] == "order_rule" and given["answer"] in ("yes", "no") and m["stage"] not in starts:
+            starts[m["stage"]] = given["timestamp"] or max(starts.values(), key=timestamp_s, default="00:00")
+    started = [s for s in stage_ids if s in starts]
+    cut = duration_s >= CUT_AT_S
+
+    # ---- decided here, from what the model heard ----
+    results = rules.decide(card, {i: a["answer"] for i, a in answers.items()}, started,
+                           call_kind=call_kind, starts_at=starts_at, sale=outcome == "sale", cut=cut)
+    by_id = {m["id"]: m for m in card["moments"]}
+    moment_rows = []
+    for m in card["moments"]:
+        result, given = results[m["id"]], answers[m["id"]]
+        if result == "done":
+            stamp: str | None = given["timestamp"]
+        elif result == "missed":
+            stamp = rules.miss_time(card, m["id"], given["timestamp"], starts)
+        else:
+            stamp = None
+        moment_rows.append({"id": m["id"], "result": result, "answer": given["answer"], "timestamp": stamp,
+                            # a miss the model pointed at has words to show; one it did not has only a place to listen from
+                            "pointed": result == "missed" and given["timestamp"] is not None,
+                            "note": given["note"] if result == "missed" else None})
+    times = {row["id"]: row["timestamp"] for row in moment_rows}
+    notes = {row["id"]: row["note"] for row in moment_rows}
+
+    reason = rules.no_score_reason(card, results, started, call_kind)
+    before = None if reason else rules.before_cap(card, results)
+    picks = data.get("work_on") if isinstance(data.get("work_on"), list) else []
+    work_on = rules.pick_work_on(card, results, [p for p in picks if isinstance(p, str)])
+
+    findings, dropped, dropped_coach = _findings(data.get("findings"), card)
     phrases = _required_phrases(data.get("required_phrases"), card)
     findings += _missing_phrase_flags(phrases, findings, card)
+    plan = card.get("record_facts", {}).get("plan_type", {})
+    if plan_type in (plan.get("waiting_period") or []) and results.get("plan_type_and_wait") == "missed":
+        flag = next(f for f in card["flag_types"] if f["id"] == "waiting_period_not_explained")
+        named = (plan.get("labels") or {}).get(plan_type, plan_type)
+        findings.append({"kind": "flag", "category": "compliance", "timestamp": times["plan_type_and_wait"],
+                         "text": f"The record says {named}; no waiting period was explained on this call.",
+                         "flag_type": flag["id"], "severity": flag["severity"], "label": flag["label"]})
+    for pick in work_on:
+        moment = by_id[pick]
+        findings.append({"kind": "coach", "category": moment["stage"], "timestamp": times[pick],
+                         "text": notes[pick] or moment["label"], "better": moment.get("try") or moment["label"],
+                         "coach_type": pick, "label": moment["label"]})
     findings.sort(key=lambda f: timestamp_s(f["timestamp"]))
-    apply_compliance_cap(scores, findings, card)
+
+    cap = card["scoring"]["flag_cap"]
+    capped = any(f["kind"] == "flag" and f.get("severity") == cap["if_any"] for f in findings)
+    overall = min(before, cap["max_score"]) if before is not None and capped else before
+
+    listening = _listening(data.get("listening"), duration_s)
+    listening["discovery_talk_share"] = discovery_talk_share(
+        segments, agent_speaker, _seconds(starts, "get_to_know"), _seconds(starts, "recommendation"))
     return {
-        "agent_speaker": agent_speaker if agent_speaker in speakers else None,
+        "agent_speaker": agent_speaker,
         "agent_name": _opt_str(data.get("agent_name")),
         "customer": _customer(data.get("customer")),
         "call_outcome": outcome,
         "sale": _sale(data.get("sale"), outcome),
         "summary": _text(data.get("summary"), "summary"),
-        "scores": scores,
-        "overall_score": overall(scores, card),
-        "phases": _phases(data.get("phases"), card),
+        "call_kind": call_kind,
+        "starts_at": starts_at,
+        "phases": sorted(({"phase": s, "start": starts[s]} for s in started), key=lambda p: timestamp_s(p["start"])),
+        "moments": moment_rows,
+        "stage_results": rules.stage_results(card, results, starts),
+        "ended_at": rules.ended_at(card, started, cut),
+        "recording_cut": cut,
+        "overall_score": overall,
+        "score_before_cap": before,
+        "no_score_reason": reason,
+        "work_on": work_on,
+        "work_on_next": {"intro": "Work on next", "items": [by_id[p]["label"] for p in work_on]},
         "findings": findings,
         "required_phrases": phrases,
         "retention": _retention(data.get("retention"), card, outcome, known_sale),
-        "work_on_next": _work_on_next(data.get("work_on_next")),
-        "_meta": {"dropped_flags": dropped},
+        "listening": listening,
+        "offered_coverage_usd": _opt_num(data.get("offered_coverage_usd"), MAX_USD),
+        "record_facts": {"plan_type": plan_type} if plan_type else {},
+        "_meta": {"dropped_flags": dropped, "dropped_coach": dropped_coach},
     }

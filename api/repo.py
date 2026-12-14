@@ -9,7 +9,7 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
-from sqlalchemy import func, literal_column, or_
+from sqlalchemy import func, literal_column, or_, true
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, select
 
@@ -200,12 +200,23 @@ def neighbours(session: Session, call_id: str) -> tuple[str | None, str | None]:
     return (ids[i - 1] if i > 0 else None, ids[i + 1] if i + 1 < len(ids) else None)
 
 
-def agent_average(session: Session, agent_id: int | None, now: datetime | None = None) -> int | None:
+def _scored_by(version: int | None, live: int | None) -> Any:
+    """Scores made by one scorecard. Two scorecards measure different things, so their scores are
+    never averaged together. Everything from before the live one (any earlier version, or none
+    recorded) is one family: the six-category scorecards."""
+    if version is None or live is None:
+        return true()
+    by_live = col(Call.scorer_version).like(f"{live}.%")
+    return by_live if version == live else or_(col(Call.scorer_version).is_(None), ~by_live)
+
+
+def agent_average(session: Session, agent_id: int | None, now: datetime | None = None,
+                  version: int | None = None, live: int | None = None) -> int | None:
     if agent_id is None:
         return None
     since = (now or utcnow()) - timedelta(days=AGENT_AVERAGE_DAYS)
     rows = session.exec(select(_OVERALL).where(
-        Call.agent_id == agent_id, Call.status == CallStatus.done, col(Call.scored_at) >= since,
+        Call.agent_id == agent_id, Call.status == CallStatus.done, col(Call.scored_at) >= since, _scored_by(version, live),
     )).all()
     values = [r for r in rows if r is not None]
     return round(mean(values)) if values else None
@@ -258,17 +269,21 @@ def week_bounds(today: date) -> tuple[datetime, datetime]:
             datetime.combine(monday + timedelta(days=7), time()).astimezone())
 
 
-def week_stats(session: Session, today: date, order: Sequence[str]) -> dict[str, Any]:
+def week_stats(session: Session, today: date, order: Sequence[str], version: int | None = None) -> dict[str, Any]:
+    """Counts cover every call scored this week. The average, and the weakest category, cover only
+    the calls scored by `version`: scores from two scorecards are never averaged together."""
     start, end = week_bounds(today)
     rows = session.exec(
-        select(Call.score_json).where(
+        select(Call.score_json, Call.scorer_version).where(
             Call.status == CallStatus.done, col(Call.scored_at) >= start, col(Call.scored_at) < end,
         )
     ).all()
-    scores = [s for s in (derive.usable_score(derive.parse_json(r)) for r in rows) if s]
-    overall = [v for v in (derive.overall_score(s) for s in scores) if v is not None]
+    pairs = [(s, v) for s, v in ((derive.usable_score(derive.parse_json(r)), v) for r, v in rows) if s]
+    scores = [s for s, _ in pairs]
+    current = [s for s, v in pairs if version is None or (v or "").startswith(f"{version}.")]
+    overall = [v for v in (derive.overall_score(s) for s in current) if v is not None]
     by_cat: dict[str, list[float]] = {}
-    for s in scores:
+    for s in current:
         for cat, v in derive.category_scores(s).items():
             by_cat.setdefault(cat, []).append(v)
     averages = {c: mean(v) for c, v in by_cat.items()}
