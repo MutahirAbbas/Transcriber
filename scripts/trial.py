@@ -6,7 +6,7 @@ call: {external_id, old_score, old_scorecard_version, plan_type, known_sale, dur
 agent_name, transcript: {segments: [{start, end, speaker, text}]}}. Its output is Markdown under
 --out, which holds callers' words and so stays out of git (results/ is ignored).
 
-    python -m scripts.trial_v6 --in results/trial-v6/in --out results/trial-v6 --twice id1,id2,id3
+    python -m scripts.trial --in results/trial-v7/in --out results/trial-v7 --twice id1,id2,id3
 """
 from __future__ import annotations
 
