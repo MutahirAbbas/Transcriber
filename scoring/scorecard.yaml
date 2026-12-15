@@ -143,6 +143,9 @@ record_facts:
   # outcome an agent saves decides what is counted and reviewed, so it has to fit the call.
   saved_outcome:
     no_conversation: [not_reached, audio_issue]
+    # Flagged only from this much recording. A call that drops after a few words was a dropped call:
+    # on the first 38 such calls, every flag under a minute was one a manager would only dismiss.
+    flag_from_s: 60
 
 # Asked only about calls that ended in a sale: facts about the sale that may tell whether the
 # customer keeps the policy. The scorer answers yes / no / unclear for each and never predicts.

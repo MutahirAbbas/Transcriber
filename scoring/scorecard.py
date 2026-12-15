@@ -97,6 +97,9 @@ def _problems(card: dict[str, Any]) -> list[str]:
             for r in card.get("required_phrases") or [] if r.get("flag") is not None and r.get("flag") not in flags]
 
     plan = (card.get("record_facts") or {}).get("plan_type") or {}
+    flag_from = ((card.get("record_facts") or {}).get("saved_outcome") or {}).get("flag_from_s", 0)
+    if isinstance(flag_from, bool) or not isinstance(flag_from, (int, float)) or flag_from < 0:
+        out.append("record_facts.saved_outcome.flag_from_s must be a number of seconds, zero or more")
     if not set(plan.get("waiting_period") or []) <= set(plan.get("known") or []):
         out.append("record_facts.plan_type.waiting_period must all be on its known list")
 

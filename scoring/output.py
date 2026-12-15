@@ -362,7 +362,8 @@ def _normalize(data: Any, card: dict[str, Any], speakers: Collection[str], known
                          "flag_type": flag["id"], "severity": flag["severity"], "label": flag["label"]})
     # The record says nobody was really spoken to; the scorer heard the two talk. Raised here, from the two
     # together, and held for a manager like every flag: a call can drop mid-sentence and still have been a call.
-    if saved_outcome and conversation == "two_way":
+    flag_from_s = card.get("record_facts", {}).get("saved_outcome", {}).get("flag_from_s", 0)
+    if saved_outcome and conversation == "two_way" and duration_s >= flag_from_s:
         flag = next(f for f in card["flag_types"] if f["id"] == "saved_outcome_does_not_fit")
         minutes, seconds = divmod(int(duration_s), 60)
         findings.append({"kind": "flag", "category": "record", "timestamp": "00:00",

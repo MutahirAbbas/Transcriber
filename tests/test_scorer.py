@@ -297,6 +297,12 @@ def test_a_call_saved_as_not_reached_where_the_two_talked_is_flagged_for_a_manag
     assert raised[0]["text"] == 'Saved as "Dropped call", but the agent and the caller talked to each other on this call (24:41 recorded).'
     assert out["overall_score"] == out["score_before_cap"]            # major: it waits for a manager and caps nothing
     assert out["record_facts"] == {"saved_outcome": "not_reached"} and out["conversation"] == "two_way"
+    # under a minute of recording it was, in effect, a dropped call: reviewed, never flagged
+    brief = answer(conversation="two_way", call_outcome="unclear", sale=None, findings=[], retention=[],
+                   facts=[{"id": f["id"], "answer": "no", "timestamp": None} for f in CARD["facts"]],
+                   moments=[{"id": m["id"], "answer": "na", "timestamp": None, "note": None} for m in ASKED])
+    assert not [f for f in norm(brief, saved_outcome=dropped, duration_s=59)["findings"] if f["kind"] == "flag"]
+    assert [f["flag_type"] for f in norm(brief, saved_outcome=dropped, duration_s=60)["findings"] if f["kind"] == "flag"] == ["saved_outcome_does_not_fit"]
     # the line really was bad, or nobody was there: the saved outcome fits and nothing is said
     for heard in ("one_sided", "none"):
         assert not [f for f in norm(answer(conversation=heard), saved_outcome=dropped)["findings"] if f["kind"] == "flag"]
