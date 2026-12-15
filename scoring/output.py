@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 
 OUTCOMES = ("sale", "callback", "no_sale", "not_interested", "wrong_number", "unclear")
 PLAN_TYPES = ("level", "graded", "guaranteed_issue", "unknown")
+CONVERSATIONS = ("two_way", "one_sided", "none")
 KINDS = ("flag", "coach", "good")
 MAX_GOOD = 5
 MAX_NOTE = 300
@@ -290,15 +291,17 @@ def _agent_start_s(segments: Collection[Any], agent_speaker: str | None) -> floa
 
 
 def normalize_score(data: Any, card: dict[str, Any], speakers: Collection[str] = (), known_sale: bool = False, *,
-                    segments: Collection[Any] = (), duration_s: float = 0.0, plan_type: str | None = None) -> dict[str, Any]:
+                    segments: Collection[Any] = (), duration_s: float = 0.0, plan_type: str | None = None,
+                    saved_outcome: dict[str, str] | None = None) -> dict[str, Any]:
     try:
-        return _normalize(data, card, speakers, known_sale, segments, duration_s, plan_type)
+        return _normalize(data, card, speakers, known_sale, segments, duration_s, plan_type, saved_outcome)
     except (TypeError, OverflowError, AttributeError):   # a list where a string belongs, and the like
         raise ScoreInvalid("answer has the wrong shape") from None
 
 
 def _normalize(data: Any, card: dict[str, Any], speakers: Collection[str], known_sale: bool,
-               segments: Collection[Any], duration_s: float, plan_type: str | None) -> dict[str, Any]:
+               segments: Collection[Any], duration_s: float, plan_type: str | None,
+               saved_outcome: dict[str, str] | None = None) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ScoreInvalid("answer is not a JSON object")
     outcome = data.get("call_outcome")
@@ -309,6 +312,8 @@ def _normalize(data: Any, card: dict[str, Any], speakers: Collection[str], known
         raise ScoreInvalid("call_kind is not one of the allowed values")
     agent_speaker = _opt_str(data.get("agent_speaker"))
     agent_speaker = agent_speaker if agent_speaker in speakers else None
+    # asked of every call; an answer from before it was asked simply has none
+    conversation = data.get("conversation") if data.get("conversation") in CONVERSATIONS else None
     facts, fact_times = _facts(data.get("facts"), card, duration_s)
     answers = _answers(data.get("moments"), card, duration_s)
     cut = duration_s >= CUT_AT_S
@@ -355,6 +360,15 @@ def _normalize(data: Any, card: dict[str, Any], speakers: Collection[str], known
         findings.append({"kind": "flag", "category": "compliance", "timestamp": times["plan_type_and_wait"],
                          "text": f"The record says {named}; no waiting period was explained on this call.",
                          "flag_type": flag["id"], "severity": flag["severity"], "label": flag["label"]})
+    # The record says nobody was really spoken to; the scorer heard the two talk. Raised here, from the two
+    # together, and held for a manager like every flag: a call can drop mid-sentence and still have been a call.
+    if saved_outcome and conversation == "two_way":
+        flag = next(f for f in card["flag_types"] if f["id"] == "saved_outcome_does_not_fit")
+        minutes, seconds = divmod(int(duration_s), 60)
+        findings.append({"kind": "flag", "category": "record", "timestamp": "00:00",
+                         "text": f"Saved as \"{saved_outcome['label']}\", but the agent and the caller talked to each other "
+                                 f"on this call ({minutes}:{seconds:02d} recorded).",
+                         "flag_type": flag["id"], "severity": flag["severity"], "label": flag["label"]})
     for pick in work_on:
         moment = by_id[pick]
         findings.append({"kind": "coach", "category": moment["stage"], "timestamp": times[pick],
@@ -395,6 +409,7 @@ def _normalize(data: Any, card: dict[str, Any], speakers: Collection[str], known
         "retention": _retention(data.get("retention"), card, outcome, known_sale),
         "listening": listening,
         "offered_coverage_usd": _opt_num(data.get("offered_coverage_usd"), MAX_USD),
-        "record_facts": {"plan_type": plan_type} if plan_type else {},
+        "conversation": conversation,
+        "record_facts": {**({"plan_type": plan_type} if plan_type else {}), **({"saved_outcome": saved_outcome["kind"]} if saved_outcome else {})},
         "_meta": {"dropped_flags": dropped, "dropped_coach": dropped_coach},
     }

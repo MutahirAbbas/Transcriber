@@ -125,6 +125,7 @@ flag_types:
   - {id: ignored_end_request,          label: "Carried on after the client asked to end the call",   severity: critical}
   - {id: waiting_period_played_down,   label: "A waiting period or a change in benefits was denied or played down", severity: critical}
   - {id: waiting_period_not_explained, label: "Waiting period not explained, and the record says the plan has one", severity: major, from_record: true}
+  - {id: saved_outcome_does_not_fit,   label: "Saved as not reached, but the agent and the caller talked", severity: major, from_record: true}
   - {id: health_answer_prejudged,      label: "Health answer pre-judged or recorded differently from what was said", severity: major}
   - {id: pressure_tactics,             label: "Shamed the client, or kept pushing after a clear no", severity: major}
   - {id: carrier_after_payment,        label: "Carrier named only after the payment details were taken", severity: major}
@@ -137,6 +138,11 @@ record_facts:
     known: [fe_level, fe_graded, fe_modified, guaranteed_issue, preferred, standard, sub_standard,
             senior_choice_immediate, term, whole_life, add]
     labels: {fe_graded: "Graded", fe_modified: "Modified", guaranteed_issue: "Guaranteed issue"}
+  # What the sender's record says the call was. These say the agent and the caller never really spoke.
+  # A call saved one of these ways where the scorer heard the two talk to each other is flagged: the
+  # outcome an agent saves decides what is counted and reviewed, so it has to fit the call.
+  saved_outcome:
+    no_conversation: [not_reached, audio_issue]
 
 # Asked only about calls that ended in a sale: facts about the sale that may tell whether the
 # customer keeps the policy. The scorer answers yes / no / unclear for each and never predicts.

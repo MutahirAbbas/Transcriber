@@ -211,6 +211,8 @@ class Worker:
         # a fact from the sender's record; the scorer accepts it only if its scorecard knows the value
         meta = derive.parse_json(external_meta)
         res.plan_type = meta.get("plan_type") if isinstance(meta, dict) else None    # type: ignore[attr-defined]
+        res.saved_outcome = meta.get("saved_outcome") if isinstance(meta, dict) else None    # type: ignore[attr-defined]
+        res.saved_outcome_label = meta.get("saved_outcome_label") if isinstance(meta, dict) else None    # type: ignore[attr-defined]
         self._save(call_id, transcript, self.scorer.score(res))
 
     def _save(self, call_id: str, transcript: dict, score: dict, waveform: list[float] | None = None) -> None:

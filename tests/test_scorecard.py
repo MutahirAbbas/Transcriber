@@ -38,8 +38,9 @@ def test_the_real_scorecard_loads() -> None:
     assert {m["id"]: m["needs"] for m in moments if m["stage"] == "pushback"} == {
         "price_objection_answered": "price_objection", "hesitation_asked": "hesitation", "callback_day_time": "callback"}
     assert len(card["facts"]) == 9 and [e["id"] for e in card["endings"]] == ["before_price", "after_price", "in_application", "application_done"]
-    assert len(card["flag_types"]) == 9 and card["flag_types"][-1]["id"] == "offensive_remarks"
-    assert [f["id"] for f in card["flag_types"] if f.get("from_record")] == ["waiting_period_not_explained"]
+    assert len(card["flag_types"]) == 10 and card["flag_types"][-1]["id"] == "offensive_remarks"
+    assert [f["id"] for f in card["flag_types"] if f.get("from_record")] == ["waiting_period_not_explained", "saved_outcome_does_not_fit"]
+    assert card["record_facts"]["saved_outcome"]["no_conversation"] == ["not_reached", "audio_issue"]
     assert card["scoring"] == {"good_lift": 10, "min_musts": 3, "price_within_s": 300,
                                "flag_cap": {"if_any": "critical", "max_score": 50}}
     assert card["record_facts"]["plan_type"]["waiting_period"] == ["fe_graded", "fe_modified", "guaranteed_issue"]

@@ -64,6 +64,15 @@ def plan_type_on_card(card: dict, value: object) -> str | None:
     return value if isinstance(value, str) and value in known else None
 
 
+def saved_outcome_on_card(card: dict, kind: object, label: object) -> dict | None:
+    """What the sender's record says the call was, when it is one this scorecard knows as "no conversation"."""
+    known = card.get("record_facts", {}).get("saved_outcome", {}).get("no_conversation") or []
+    if not isinstance(kind, str) or kind not in known:
+        return None
+    words = label.strip()[:60] if isinstance(label, str) and label.strip() else kind.replace("_", " ")
+    return {"kind": kind, "label": words}
+
+
 def plan_type_from_meta(card: dict, external_meta: str | None) -> str | None:
     """The plan type in the block the sender handed over with the call, when it is one the
     scorecard knows. Anything else (no block, not JSON, another value) is no fact at all."""
@@ -114,6 +123,11 @@ KIND OF CALL. `call_kind` is one of:
 - "first_conversation": the agent and this client talk about coverage for the first time
 - "follow_up": a callback, or finishing an application started on an earlier call
 - "not_insurance": the call was not about life insurance (wrong number, a vendor, a test)
+
+TWO-WAY OR NOT. `conversation` is one of:
+- "two_way": the agent and the caller heard and answered each other, beyond a greeting
+- "one_sided": one of them could not hear the other, or the line was too bad to talk on, the whole call
+- "none": nobody spoke to the agent: silence, a recording, or a line that dropped at once
 
 FACTS. Say for every one of these whether it happened on this call ("yes" or "no"), and for a
 "yes" the time it FIRST happened. These are about the call, not about how well the agent did:
@@ -219,6 +233,7 @@ object of this shape, no prose before or after:
   "agent_name": "<first name> or null",
   "customer": {{ "first_name": "...", "last_name": "...", "age": 75, "state": "..." }},
   "call_kind": "first_conversation" | "follow_up" | "not_insurance",
+  "conversation": "two_way" | "one_sided" | "none",
   "call_outcome": "sale" | "callback" | "no_sale" | "not_interested" | "wrong_number" | "unclear",
   "sale": {{ "coverage_usd": 11000, "premium_monthly_usd": 113, "carrier": "...", "plan_type": "level" | "graded" | "guaranteed_issue" | "unknown" }},
   "offered_coverage_usd": 11000,
@@ -285,7 +300,9 @@ object of this shape, no prose before or after:
         try:
             data = normalize_score(json.loads(_extract_json(raw), parse_constant=reject_constant), self.card,
                                    speakers={s.speaker for s in res.segments if s.speaker}, known_sale=known_sale,
-                                   segments=res.segments, duration_s=res.audio_duration_s, plan_type=plan_type)
+                                   segments=res.segments, duration_s=res.audio_duration_s, plan_type=plan_type,
+                                   saved_outcome=saved_outcome_on_card(self.card, getattr(res, "saved_outcome", None),
+                                                                       getattr(res, "saved_outcome_label", None)))
         except json.JSONDecodeError as e:
             return {"parse_error": True, "reason": f"invalid JSON: {e}", "raw": raw, "_meta": meta}
         except ScoreInvalid as e:

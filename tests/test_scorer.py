@@ -289,6 +289,33 @@ def test_the_cap_only_lowers() -> None:
     assert out["overall_score"] == out["score_before_cap"] < 50
 
 
+def test_a_call_saved_as_not_reached_where_the_two_talked_is_flagged_for_a_manager() -> None:
+    dropped = {"kind": "not_reached", "label": "Dropped call"}
+    out = norm(answer(conversation="two_way"), saved_outcome=dropped, duration_s=1481)
+    raised = [f for f in out["findings"] if f["kind"] == "flag"]
+    assert [(f["flag_type"], f["severity"], f["timestamp"]) for f in raised] == [("saved_outcome_does_not_fit", "major", "00:00")]
+    assert raised[0]["text"] == 'Saved as "Dropped call", but the agent and the caller talked to each other on this call (24:41 recorded).'
+    assert out["overall_score"] == out["score_before_cap"]            # major: it waits for a manager and caps nothing
+    assert out["record_facts"] == {"saved_outcome": "not_reached"} and out["conversation"] == "two_way"
+    # the line really was bad, or nobody was there: the saved outcome fits and nothing is said
+    for heard in ("one_sided", "none"):
+        assert not [f for f in norm(answer(conversation=heard), saved_outcome=dropped)["findings"] if f["kind"] == "flag"]
+    # an ordinary outcome is never questioned, and an answer from before the question was asked has none
+    assert not [f for f in norm(answer(conversation="two_way"))["findings"] if f["kind"] == "flag"]
+    assert norm(answer(), saved_outcome=dropped)["conversation"] is None
+    assert not [f for f in norm(answer(conversation="chatty"), saved_outcome=dropped)["findings"] if f["kind"] == "flag"]
+    # the model cannot raise it itself
+    assert norm(answer(findings=[flag("saved_outcome_does_not_fit")]))["_meta"]["dropped_flags"] == 1
+
+
+def test_only_an_outcome_the_scorecard_knows_as_no_conversation_is_taken_from_the_record() -> None:
+    from scoring.rate_call import saved_outcome_on_card
+    assert saved_outcome_on_card(CARD, "not_reached", " Dropped call ") == {"kind": "not_reached", "label": "Dropped call"}
+    assert saved_outcome_on_card(CARD, "audio_issue", None) == {"kind": "audio_issue", "label": "audio issue"}
+    assert saved_outcome_on_card(CARD, "sold", "Sold") is None
+    assert saved_outcome_on_card(CARD, None, "x") is None and saved_outcome_on_card(CARD, ["not_reached"], "x") is None
+
+
 def test_the_record_flag_is_raised_by_code_only() -> None:
     silent = moment_answers(plan_type_and_wait="no")
     out = norm(answer(moments=silent, findings=[flag("waiting_period_not_explained")]), plan_type="fe_graded")
@@ -583,6 +610,8 @@ def test_the_request_lists_every_moment_it_asks_about_and_no_suggested_line(scor
         if m.get("try"):
             assert m["try"] not in scorer.system
     assert "- waiting_period_not_explained" not in scorer.system       # raised from the record, never by the model
+    assert "- saved_outcome_does_not_fit" not in scorer.system
+    assert '"conversation": "two_way" | "one_sided" | "none"' in scorer.system and "TWO-WAY OR NOT" in scorer.system
     assert "- waiting_period_played_down (critical)" in scorer.system and "- offensive_remarks (major)" in scorer.system
     assert "never give a score" in scorer.system and "neither required nor a plus" in scorer.system
 
