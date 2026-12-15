@@ -483,7 +483,7 @@ def test_a_new_review_carries_what_the_agent_did_and_missed(client: TestClient, 
     assert item["status"] == "done" and item["overall_score"] == score["overall_score"] == item["score_before_cap"]
     assert item["scores"] is None                       # no category scores any more
     assert (item["call_kind"], item["ended_at"], item["recording_cut"], item["no_score_reason"]) == ("first_conversation", "application_done", False, None)
-    assert item["work_on"] == ["hesitation_asked", "read_back"]
+    assert item["work_on"] == ["hesitation_asked"]                 # the read-back is good to do, so it is never a pick
     missed = {m["id"]: m for m in item["moments"] if m["result"] == "missed"}
     assert set(missed) == {"hesitation_asked", "read_back"} and missed["hesitation_asked"]["note"] == "Gave his number at once."
     assert (missed["hesitation_asked"]["timestamp"], missed["hesitation_asked"]["pointed"]) == ("04:00", True)     # where the caller hesitated
@@ -493,7 +493,7 @@ def test_a_new_review_carries_what_the_agent_did_and_missed(client: TestClient, 
     assert (item["listening"]["first_price_s"], item["listening"]["hesitation_let_go"]) == (120, True)
     # the things to work on stand where coaching habits stood, in the scorecard's own words
     coach = [f for f in item["findings"] if f["kind"] == "coach"]
-    assert [f["coach_type"] for f in coach] == ["hesitation_asked", "read_back"]
+    assert [f["coach_type"] for f in coach] == ["hesitation_asked"]
     card = item["scorecard"]
     assert card["version"] == 7 and card["categories"] == [] and card["compliance_cap"] == {}
     habit = next(c for c in card["coach_types"] if c["id"] == "hesitation_asked")

@@ -48,12 +48,16 @@ endings:
   - {id: application_done, label: "Application completed"}
 
 # level: must (missing it lowers the score) | good (doing it raises the score, missing it costs nothing)
+# The must-do steps are the nine selling steps. On the trial of 2026-12-15 (32 calls) four other steps
+# (health basics before the price, bank details to hand, the plan type said, the read-back) were
+# skipped on nearly every call that became an application, so as must-do steps they made reaching
+# the application cost points. They are good-to-do: still asked, still shown, never a cost.
 # needs: the fact that makes the moment apply. With no `needs` it applies on every first conversation.
 # first_only: not judged on a follow-up call, where the price was settled on an earlier one.
 # computed: decided in code from the facts and the clock, never from a yes or no.
 # `try` is the line a manager can hand an agent. It is for people and never reaches the model.
 moments:
-  - {id: basics_before_price, n: 1, stage: to_price, level: must, needs: price_given, first_only: true,
+  - {id: basics_before_price, n: 1, stage: to_price, level: good, needs: price_given, first_only: true,
      label: "Ask age, state and the health basics before the price",
      try: "Before I look anything up: how old are you, what state are you in, and any health conditions or medications I should know about?"}
   - {id: price_early, n: 2, stage: to_price, level: must, computed: price_early,
@@ -101,13 +105,13 @@ moments:
   - {id: straight_to_application, n: 18, stage: closing, level: must, needs: buying_signal,
      label: "At the first yes, move straight into the application",
      try: "Great, let's get that in place for you. It takes about ten minutes. Who would you like as your beneficiary?"}
-  - {id: payment_at_hand, n: 19, stage: closing, level: must, needs: application_started,
+  - {id: payment_at_hand, n: 19, stage: closing, level: good, needs: application_started,
      label: "Check the bank details are to hand before starting the application",
      try: "Do you have your bank card or a check handy? We'll need it at the end."}
-  - {id: plan_type_and_wait, n: 20, stage: closing, level: must, needs: application_started,
+  - {id: plan_type_and_wait, n: 20, stage: closing, level: good, needs: application_started,
      label: "Say the plan type plainly, and the waiting period if the plan has one",
      try: "This is a whole life plan with full coverage from the first day."}
-  - {id: read_back, n: 21, stage: closing, level: must, needs: application_completed,
+  - {id: read_back, n: 21, stage: closing, level: good, needs: application_completed,
      label: "Before the call ends, read back the carrier, the amount, the monthly price and the first payment date",
      try: "So that's $10,000 with the carrier we chose, $58 a month, and the first payment comes out on the 3rd."}
   - {id: text_check, n: 22, stage: closing, level: good, needs: application_started,

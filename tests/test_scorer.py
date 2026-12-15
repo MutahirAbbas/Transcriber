@@ -111,12 +111,12 @@ def test_a_good_answer_passes_through() -> None:
 
 
 def test_the_score_is_made_in_code_and_any_figure_from_the_model_is_ignored() -> None:
-    data = answer(moments=moment_answers(read_back="no", price_fits="no"), overall_score=3, score_before_cap=3,
+    data = answer(moments=moment_answers(hesitation_asked="no", price_fits="no"), overall_score=3, score_before_cap=3,
                   stage_results=[], ended_at="before_price", no_score_reason="too_short")
     out = norm(data)
-    assert out["overall_score"] == out["score_before_cap"] == 95       # 11 of 13 Musts is 84.6, plus the whole lift
+    assert out["overall_score"] == out["score_before_cap"] == 88       # 7 of 9 Musts is 77.8, plus the whole lift
     assert out["ended_at"] == "application_done" and out["no_score_reason"] is None
-    assert result_of(out, "read_back")["result"] == "missed"
+    assert result_of(out, "price_fits")["result"] == "missed"
 
 
 @pytest.mark.parametrize("change, problem", [
@@ -188,7 +188,7 @@ def test_the_model_cannot_hide_a_miss_by_saying_it_did_not_come_up() -> None:
     row = result_of(out, "hesitation_asked")
     assert (row["result"], row["answer"], row["timestamp"]) == ("missed", "na", "04:00")
     assert out["listening"]["hesitation_let_go"] is True
-    assert out["score_before_cap"] == 100                               # 12 of 13 is 92.3, and the whole lift takes it to the top
+    assert out["score_before_cap"] == 99                                # 8 of 9 is 88.9, plus the whole lift
 
 
 def test_a_fact_that_implies_another_is_not_left_to_the_model() -> None:
@@ -342,17 +342,18 @@ def test_a_required_phrase_with_no_real_answer_fails_closed(phrases: Any) -> Non
 
 def test_the_picks_become_coaching_findings_in_the_scorecards_words() -> None:
     out = norm(answer(moments=moment_answers(
-        hesitation_asked={"answer": "no", "note": "Gave his number at once."}, read_back="no", who_for="no"),
-        work_on=["who_for", "read_back", "hesitation_asked", "made_up"]))
-    assert out["work_on"] == ["read_back", "hesitation_asked"]     # a Good or a made-up id is never a pick
+        hesitation_asked={"answer": "no", "note": "Gave his number at once."}, straight_to_application="no", read_back="no", who_for="no"),
+        work_on=["who_for", "read_back", "straight_to_application", "hesitation_asked", "made_up"]))
+    assert out["work_on"] == ["straight_to_application", "hesitation_asked"]     # a Good or a made-up id is never a pick
     coach = {f["coach_type"]: f for f in out["findings"] if f["kind"] == "coach"}
-    assert set(coach) == {"read_back", "hesitation_asked"}
+    assert set(coach) == {"straight_to_application", "hesitation_asked"}
     asked = coach["hesitation_asked"]
     assert asked["label"] == "When the caller hesitates, ask what is holding them before agreeing to call back" and asked["category"] == "pushback"
     assert asked["better"].startswith("Of course. Before I let you go") and asked["text"] == "Gave his number at once."
     assert asked["timestamp"] == "04:00"                           # where the caller hesitated
-    assert coach["read_back"]["text"] == coach["read_back"]["label"] and coach["read_back"]["better"].startswith("So that's $10,000")
-    assert out["work_on_next"] == {"intro": "Work on next", "items": [coach["read_back"]["label"], asked["label"]]}
+    straight = coach["straight_to_application"]
+    assert straight["text"] == straight["label"] and straight["better"].startswith("Great, let's get that in place") and straight["timestamp"] == "05:00"
+    assert out["work_on_next"] == {"intro": "Work on next", "items": [straight["label"], asked["label"]]}
 
 
 def test_a_step_the_clock_decides_can_be_something_to_work_on() -> None:

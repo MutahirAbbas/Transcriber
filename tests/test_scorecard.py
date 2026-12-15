@@ -28,8 +28,10 @@ def test_the_real_scorecard_loads() -> None:
     assert [s["id"] for s in card["stages"]] == ["to_price", "pushback", "closing"]
     moments = card["moments"]
     assert [m["n"] for m in moments] == list(range(1, 23))
-    assert Counter(m["level"] for m in moments) == {"must": 13, "good": 9}
-    assert Counter(m["stage"] for m in moments if m["level"] == "must") == {"to_price": 6, "pushback": 3, "closing": 4}
+    assert Counter(m["level"] for m in moments) == {"must": 9, "good": 13}
+    assert [m["id"] for m in moments if m["level"] == "must"] == [
+        "price_early", "one_amount", "sized_to_cost", "why_this_plan", "price_fits",
+        "price_objection_answered", "hesitation_asked", "callback_day_time", "straight_to_application"]
     assert [m["id"] for m in moments if "computed" in m] == ["price_early"]
     # every must is tied to something that happened on the call, so none can be charged to a caller who never raised it
     assert all("needs" in m or "computed" in m for m in moments if m["level"] == "must")
@@ -46,6 +48,11 @@ def test_the_real_scorecard_loads() -> None:
 def test_the_scripts_budget_and_family_questions_are_good_to_do_never_a_cost() -> None:
     level = {m["id"]: m["level"] for m in load_card(REAL)["moments"]}
     assert level["budget_first"] == level["who_handles"] == level["cost_made_real"] == level["why_now"] == "good"
+
+
+def test_the_steps_winning_calls_skip_are_good_to_do_so_reaching_the_application_never_costs_points() -> None:
+    level = {m["id"]: m["level"] for m in load_card(REAL)["moments"]}
+    assert level["basics_before_price"] == level["payment_at_hand"] == level["plan_type_and_wait"] == level["read_back"] == "good"
 
 
 def test_the_open_care_sentence_is_not_judged() -> None:

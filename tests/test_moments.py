@@ -74,20 +74,20 @@ def test_the_price_came_soon_enough_when_it_was_inside_the_limit_and_not_asked_f
 
 
 def test_the_score_is_musts_done_over_musts_applied_and_goods_only_add() -> None:
-    assert moments.before_cap(CARD, decide({"read_back": "no", "price_fits": "no"})) == 95        # 11 of 13 is 84.6, plus 10
+    assert moments.before_cap(CARD, decide({"hesitation_asked": "no", "price_fits": "no"})) == 88        # 7 of 9 is 77.8, plus 10
     no_goods = {m["id"]: "no" for m in CARD["moments"] if m["level"] == "good"}
     assert moments.before_cap(CARD, decide(no_goods)) == 100                                      # a missed Good costs nothing
-    assert moments.before_cap(CARD, decide(no_goods | {"read_back": "no"})) == 92                 # 12 of 13, and no lift
+    assert moments.before_cap(CARD, decide(no_goods | {"price_fits": "no"})) == 89                # 8 of 9, and no lift
     assert moments.before_cap(CARD, decide({i: "no" for i in MUSTS}, price="missed")) == 10      # the lift alone
     assert moments.before_cap(CARD, decide(kind="not_insurance")) is None
 
 
 def test_a_weight_counts_a_moment_more_than_once() -> None:
     card = copy.deepcopy(CARD)
-    next(m for m in card["moments"] if m["id"] == "read_back")["weight"] = 3
-    results = decide({"read_back": "no"})
-    assert moments.before_cap(card, results) == 90        # 12 of 15 is 80, plus the lift
-    assert moments.before_cap(CARD, results) == 100       # 12 of 13 is 92.3, plus the lift, held at the top
+    next(m for m in card["moments"] if m["id"] == "price_fits")["weight"] = 3
+    results = decide({"price_fits": "no"})
+    assert moments.before_cap(card, results) == 83        # 8 of 11 is 72.7, plus the lift
+    assert moments.before_cap(CARD, results) == 99        # 8 of 9 is 88.9, plus the lift
 
 
 def test_no_score_when_the_call_never_got_to_a_price_or_has_too_little_to_judge() -> None:
@@ -97,10 +97,11 @@ def test_no_score_when_the_call_never_got_to_a_price_or_has_too_little_to_judge(
         return moments.no_score_reason(CARD, results, nothing | facts, kind)
     assert reason({}) == "too_short"
     assert reason({}, "not_insurance") == "not_insurance"
-    assert reason({"price_given": True}, price="done") is None                                   # six steps about the price apply
+    assert reason({"price_given": True}, price="done") is None                                   # five steps about the price apply
     assert reason({"caller_asked_price": True}, price="missed") == "too_few_musts"               # one step is not enough
-    assert reason({"application_started": True}, "follow_up") == "too_few_musts"                 # two steps
-    assert reason({"application_started": True, "application_completed": True}, "follow_up") is None
+    # a call back that only finishes an application has no selling step on it: it is not given a score
+    assert reason({"application_started": True, "application_completed": True}, "follow_up") == "too_few_musts"
+    assert reason({"hesitation": True, "callback": True, "buying_signal": True}, "follow_up") is None
 
 
 def test_where_a_call_ended_follows_how_far_it_got() -> None:
@@ -123,17 +124,17 @@ def test_the_parts_of_the_call_are_added_up_by_stage() -> None:
     rows = moments.stage_results(CARD, decide({"hesitation_asked": "no", "who_for": "no"}), {"to_price": "00:00", "pushback": "03:00"})
     by_stage = {row["stage"]: row for row in rows}
     assert [row["stage"] for row in rows] == ["to_price", "pushback", "closing"]
-    assert (by_stage["to_price"]["musts_done"], by_stage["to_price"]["musts_applied"]) == (6, 6)
-    assert (by_stage["to_price"]["goods_done"], by_stage["to_price"]["goods_applied"]) == (7, 8)
+    assert (by_stage["to_price"]["musts_done"], by_stage["to_price"]["musts_applied"]) == (5, 5)
+    assert (by_stage["to_price"]["goods_done"], by_stage["to_price"]["goods_applied"]) == (8, 9)
     assert (by_stage["pushback"]["musts_done"], by_stage["pushback"]["musts_applied"], by_stage["pushback"]["start"]) == (2, 3, "03:00")
-    assert (by_stage["closing"]["started"], by_stage["closing"]["start"], by_stage["closing"]["musts_applied"]) == (False, None, 4)
+    assert (by_stage["closing"]["started"], by_stage["closing"]["start"], by_stage["closing"]["musts_applied"]) == (False, None, 1)
 
 
 def test_the_work_on_list_is_missed_musts_only_the_models_picks_first_and_five_at_most() -> None:
     results = decide({i: "no" for i in MUSTS} | {"who_for": "no"}, price="missed")
-    picks = moments.pick_work_on(CARD, results, ["hesitation_asked", "who_for", "made_up", "read_back", "hesitation_asked"])
-    assert picks[:2] == ["hesitation_asked", "read_back"] and len(picks) == 5
-    assert picks[2:] == ["basics_before_price", "price_early", "one_amount"]        # then in the scorecard's order
+    picks = moments.pick_work_on(CARD, results, ["hesitation_asked", "who_for", "made_up", "read_back", "straight_to_application", "hesitation_asked"])
+    assert picks[:2] == ["hesitation_asked", "straight_to_application"] and len(picks) == 5       # a Good, like the read-back, is never a pick
+    assert picks[2:] == ["price_early", "one_amount", "sized_to_cost"]              # then in the scorecard's order
     assert moments.pick_work_on(CARD, decide(), ["read_back"]) == []
 
 
