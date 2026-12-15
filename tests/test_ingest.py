@@ -559,6 +559,12 @@ def test_scoring_again_can_carry_the_records_facts_as_they_stand_now(client: Tes
     assert json.loads(_get(app, call_id).external_meta) == meta
     _finish(app, settings, call_id)
     assert client.post("/api/ingest/calls/opp1:rec1/rescore", headers=H, json={"x": "y" * 70000}).status_code == 400
+    # the limit is on what is kept: many small requests, each under it, cannot add up past it
+    for round_ in range(3):
+        _finish(app, settings, call_id)
+        answer = client.post("/api/ingest/calls/opp1:rec1/rescore", headers=H, json={f"k{round_}": "y" * 1800})
+    assert answer.status_code == 400
+    assert len(_get(app, call_id).external_meta.encode()) <= 4000
 
 
 def test_the_sender_can_ask_for_a_call_to_be_scored_again_and_the_earlier_score_is_kept(client: TestClient, app: FastAPI, settings: Settings, hand_over) -> None:

@@ -188,7 +188,12 @@ def score_again(external_id: str, request: Request, session: SessionDep,
         for key, value in facts.items():
             if value is None:
                 merged.pop(key, None)
-        call.external_meta = json.dumps(merged, ensure_ascii=False)
+        stored = json.dumps(merged, ensure_ascii=False)
+        # the limit is on what is kept, not on one request: asked again and again with new names,
+        # the facts on a call can never grow past what a call may arrive with
+        if len(stored.encode()) > MAX_META_BYTES:
+            raise HTTPException(400, "The record's facts are too large")
+        call.external_meta = stored
     call.status, call.progress, call.error, call.score_attempts = CallStatus.scoring, 0.95, None, 0
     session.add(call)
     session.commit()
