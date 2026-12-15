@@ -13,7 +13,7 @@ import secrets
 from datetime import datetime, timezone
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -163,10 +163,14 @@ def hand_over(
 # ---- score one call again ----------------------------------------------------------
 
 @router.post("/calls/{external_id}/rescore", dependencies=[Authed])
-def score_again(external_id: str, request: Request, session: SessionDep) -> dict[str, Any]:
+def score_again(external_id: str, request: Request, session: SessionDep,
+                facts: Annotated[dict[str, Any] | None, Body()] = None) -> dict[str, Any]:
     """The sender asks for a call it handed over to be scored again, with the scorecard and the
     model in force now. Nothing is transcribed again: the masked transcript is kept. The score it
-    replaces moves to the call's history, and the new one shows up in "what changed"."""
+    replaces moves to the call's history, and the new one shows up in "what changed".
+
+    The sender may send the record's facts as they stand now (a JSON object of text values): they
+    replace what came with the call, so a record that changed since is scored on what it says today."""
     call = _by_external_id(session, external_id)
     if call is None or call.source != SOURCE or call.cancelled_at is not None:
         raise HTTPException(404, "Call not found")
@@ -174,6 +178,17 @@ def score_again(external_id: str, request: Request, session: SessionDep) -> dict
         return _receipt(call, created=False)
     if not call.transcript_json:
         raise HTTPException(409, "This call has no transcript to score again")
+    if facts is not None:
+        if len(json.dumps(facts).encode()) > MAX_META_BYTES:
+            raise HTTPException(400, "The record's facts are too large")
+        kept = derive.parse_json(call.external_meta)
+        kept = kept if isinstance(kept, dict) else {}
+        # what the sender does not name is kept; what it names as null is taken away
+        merged = {**kept, **{key: value for key, value in facts.items() if isinstance(value, str)}}
+        for key, value in facts.items():
+            if value is None:
+                merged.pop(key, None)
+        call.external_meta = json.dumps(merged, ensure_ascii=False)
     call.status, call.progress, call.error, call.score_attempts = CallStatus.scoring, 0.95, None, 0
     session.add(call)
     session.commit()

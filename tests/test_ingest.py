@@ -544,6 +544,23 @@ def test_restart_recovery_never_scores_a_finished_call_again(app: FastAPI, setti
 
 # ---- the sender asks for a call to be scored again -----------------------------------
 
+def test_scoring_again_can_carry_the_records_facts_as_they_stand_now(client: TestClient, app: FastAPI, settings: Settings, hand_over) -> None:
+    hand_over("opp1:rec1", meta='{"opportunity_id": "opp1", "plan_type": "fe_level"}')
+    call_id = "tqc-opp1-rec1"
+    _finish(app, settings, call_id)
+    asked = client.post("/api/ingest/calls/opp1:rec1/rescore", headers=H, json={"saved_outcome": "not_reached", "saved_outcome_label": "Dropped call", "plan_type": None, "junk": 7})
+    assert asked.status_code == 200
+    meta = json.loads(_get(app, call_id).external_meta)
+    # named facts replace, a null takes one away, what is not named is kept, and only text is taken
+    assert meta == {"opportunity_id": "opp1", "saved_outcome": "not_reached", "saved_outcome_label": "Dropped call"}
+    # with no facts sent, nothing about them changes
+    _finish(app, settings, call_id)
+    assert client.post("/api/ingest/calls/opp1:rec1/rescore", headers=H).status_code == 200
+    assert json.loads(_get(app, call_id).external_meta) == meta
+    _finish(app, settings, call_id)
+    assert client.post("/api/ingest/calls/opp1:rec1/rescore", headers=H, json={"x": "y" * 70000}).status_code == 400
+
+
 def test_the_sender_can_ask_for_a_call_to_be_scored_again_and_the_earlier_score_is_kept(client: TestClient, app: FastAPI, settings: Settings, hand_over) -> None:
     hand_over("opp1:rec1")
     _finish(app, settings, "tqc-opp1-rec1")                        # scored by an earlier scorecard
