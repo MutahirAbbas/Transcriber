@@ -1,177 +1,117 @@
-# The sales call scorecard, from the approved TQC script (received 2026-12-14).
-# The model answers each moment yes / no / did-not-come-up with a time. Which moments applied,
-# and every number, are decided in code (scoring/moments.py). Checked by meaning, never exact words.
-# Version 5 (six categories) is frozen in scorecard.v5.yaml, for reading reviews it scored.
-version: 6
+# The sales call scorecard, version 7: "how we sell". Built from a study of 50 calls (2026-12-15):
+# what the calls that became applications have in common, and where calls are lost. Version 6
+# checked a call against the written script; it was right about what happened and did not follow
+# sales, so the script's budget and family questions are good-to-do here, never a cost.
+#
+# The model reports FACTS (did a price come up, did the caller hesitate…) and answers each moment
+# yes / no. Whether a moment applied, and every number, are decided in code (scoring/moments.py):
+# a moment applies only when the fact it needs is true, so a caller who never hesitates cannot
+# cost the agent the hesitation step. Checked by meaning, never exact words.
+# Versions 5 and 6 are frozen in scorecard.v5.yaml and scorecard.v6.yaml, for reading their reviews.
+version: 7
 target_score: 60
 
-# Start values, tuned on the trial calls before this version is published.
+# Start values, to be tuned on the trial calls.
 scoring:
   good_lift: 10                 # the most points Goods can add; a missing Good costs nothing
-  min_musts: 5                  # fewer Musts than this applied: no score
-  short_call_stage: get_to_know # a first conversation that never got past this stage: no score
+  min_musts: 3                  # fewer Musts than this applied: no score
+  price_within_s: 300           # the first price within this long of the agent's first words
   flag_cap: {if_any: critical, max_score: 50}
 
-# In the script's order. `starts_when` is told to the model, so that where a call got to does not
-# depend on who reads it: two readers once put the same price quote in two different stages, and
-# the score moved by twenty points.
+# The three parts of a call a manager coaches. Each moment belongs to one.
 stages:
-  - {id: opening,        label: "Opening",
-     starts_when: "The call begins: the greeting, and finding out who is on the line."}
-  - {id: get_to_know,    label: "Get to know them",
-     starts_when: "The agent asks about the client: who the coverage is for, their state, their age, any coverage they already have, why they are looking now."}
-  - {id: wants,          label: "What they want",
-     starts_when: "The agent asks what the coverage is meant to pay for: burial or cremation, and what that usually costs."}
-  - {id: price_budget,   label: "Price and budget",
-     starts_when: "The agent talks about cost in general (a usual monthly range for the client's age) or asks about the client's budget. No particular plan is on offer yet."}
-  - {id: family,         label: "Family",
-     starts_when: "The agent asks who would handle everything if the client died, and what that would mean for that person."}
-  - {id: making_real,    label: "Making it real",
-     starts_when: "The agent makes the cost of having nothing in place real for this client, with a comparison or an example."}
-  - {id: health,         label: "Health questions",
-     starts_when: "The agent asks about the client's health: conditions, medications, tobacco, height and weight."}
-  - {id: recommendation, label: "The recommendation",
-     starts_when: "The agent puts a particular plan in front of the client: a specific monthly price for a specific coverage amount, or a named carrier. A price for a named amount starts this stage even when the agent calls it an estimate, and however early in the call it comes."}
-  - {id: application,    label: "Moving into the application",
-     starts_when: "The agent starts taking the application: the client's details for the carrier, the payment details, the date of the first payment."}
-  - {id: decision,       label: "Submitting and the decision",
-     starts_when: "The application is sent to the carrier, or the carrier's decision is given."}
+  - {id: to_price, label: "Getting to the price",
+     starts_when: "The call begins: everything up to the first price and how it is put."}
+  - {id: pushback, label: "When the caller pushes back",
+     starts_when: "The caller says the price is too much, or puts the decision off."}
+  - {id: closing,  label: "Closing",
+     starts_when: "The caller agrees, or the agent starts taking the application."}
+
+# What the model reports about the call itself, each with the time it first happened. A moment
+# that `needs` a fact applies only when that fact is true.
+facts:
+  - {id: price_given,              label: "The agent said a specific monthly price"}
+  - {id: caller_asked_price,       label: "The caller asked what it costs before any price was given"}
+  - {id: caller_asked_price_twice, label: "The caller asked what it costs two or more times before a price was given"}
+  - {id: price_objection,          label: "The caller said the price is too much, or more than they can pay"}
+  - {id: hesitation,               label: "The caller put the decision off: wants to think, to ask someone, to shop around, or to be called back"}
+  - {id: callback,                 label: "The call ended with the caller to be called back, or to call back"}
+  - {id: buying_signal,            label: "The caller agreed to go ahead, or said the price or the plan works for them"}
+  - {id: application_started,      label: "The agent started taking the application: details for the carrier, or payment details"}
+  - {id: application_completed,    label: "The application was finished on this call: sent to the carrier, or a decision given"}
+
+# Where a call ended, worked out in code from the facts.
+endings:
+  - {id: before_price,     label: "Before a price"}
+  - {id: after_price,      label: "After the price"}
+  - {id: in_application,   label: "During the application"}
+  - {id: application_done, label: "Application completed"}
 
 # level: must (missing it lowers the score) | good (doing it raises the score, missing it costs nothing)
-# when:  always | comes_up (only on calls where the situation happened)
-#        | order_rule (something the agent must not do; judged only once the thing happened)
-# `label` is what a person reads. `try` is the script's own line, shown as the thing to try: it is
-# never sent to the model and never written by it. `try_es` is its Spanish, when one exists.
+# needs: the fact that makes the moment apply. With no `needs` it applies on every first conversation.
+# first_only: not judged on a follow-up call, where the price was settled on an earlier one.
+# computed: decided in code from the facts and the clock, never from a yes or no.
+# `try` is the line a manager can hand an agent. It is for people and never reaches the model.
 moments:
-  # The owner, 2026-12-14: the "Open Care, Final Expense Department" sentence is not judged at all.
-  # A greeting is the must. Giving a name and asking who is on the line is good to do.
-  - {id: greeting, n: 1, stage: opening, level: must, when: always,
-     label: "Greet the caller"}
-  - {id: intro, n: 2, stage: opening, level: good, when: always,
-     label: "Say your name and ask who you are speaking with"}
-  - {id: why_called, n: 3, stage: opening, level: good, when: always,
-     label: "Confirm why the client called",
-     try: "I understand you were calling about the final expense coverage you saw on TV. Is that right?"}
-  - {id: ice_breaker, n: 4, stage: opening, level: good, when: always,
-     label: "Break the ice with something light before the insurance questions",
-     try: "Are you usually the planner in the family, or does somebody else keep everybody in line?"}
-  - {id: dollar_a_day, n: 5, stage: opening, level: must, when: comes_up,
-     label: "When the client brings up a dollar a day: agree, then explain it depends on age, health and amount",
-     try: "Absolutely. Some coverage does start around a dollar a day. The actual amount depends on your age, health, and how much coverage you're looking for."}
-  - {id: phone_check, n: 6, stage: opening, level: good, when: always,
-     label: "Confirm the phone number and that it is a cell phone",
-     try: "I have your phone number as [number]. Is that your cell phone?"}
+  - {id: basics_before_price, n: 1, stage: to_price, level: must, needs: price_given, first_only: true,
+     label: "Ask age, state and the health basics before the price",
+     try: "Before I look anything up: how old are you, what state are you in, and any health conditions or medications I should know about?"}
+  - {id: price_early, n: 2, stage: to_price, level: must, computed: price_early,
+     label: "Give a price within about five minutes, and never make the caller ask twice",
+     try: "Let me get you a number right now."}
+  - {id: one_amount, n: 3, stage: to_price, level: must, needs: price_given, first_only: true,
+     label: "Recommend one amount with its monthly price",
+     try: "Based on what you've told me, I'd recommend $10,000. That comes to about $58 a month."}
+  - {id: sized_to_cost, n: 4, stage: to_price, level: must, needs: price_given, first_only: true,
+     label: "Tie the amount to what a burial or cremation costs",
+     try: "Are you thinking burial or cremation? A burial here usually runs $10,000 to $12,000, so that's the amount I'd cover."}
+  - {id: why_this_plan, n: 5, stage: to_price, level: must, needs: price_given, first_only: true,
+     label: "Say why this plan or this company",
+     try: "I checked several A-rated companies for you, and this one came out best for your age and health."}
+  - {id: price_fits, n: 6, stage: to_price, level: must, needs: price_given, first_only: true,
+     label: "Ask if the price works for them",
+     try: "Does that fit comfortably in your monthly budget?"}
+  - {id: greeting_intro, n: 7, stage: to_price, level: good,
+     label: "Greet the caller, give your name and ask who you are speaking with"}
+  - {id: who_for, n: 8, stage: to_price, level: good,
+     label: "Ask who the coverage is for"}
+  - {id: existing_coverage, n: 9, stage: to_price, level: good,
+     label: "Ask about coverage they already have"}
+  - {id: why_now, n: 10, stage: to_price, level: good,
+     label: "Ask why they are looking now, and let them answer"}
+  - {id: budget_first, n: 11, stage: to_price, level: good, needs: price_given, first_only: true,
+     label: "Ask the budget before the price"}
+  - {id: who_handles, n: 12, stage: to_price, level: good,
+     label: "Ask who would handle everything, and that person's name"}
+  - {id: cost_made_real, n: 13, stage: to_price, level: good,
+     label: "Make the cost of having nothing in place real, with a true example"}
+  - {id: health_why, n: 14, stage: to_price, level: good,
+     label: "Say why the health questions are asked"}
 
-  - {id: who_for, n: 7, stage: get_to_know, level: must, when: always,
-     label: "Ask who the coverage is for",
-     try: "Is the coverage for you, or are you looking for somebody else?"}
-  - {id: state, n: 8, stage: get_to_know, level: must, when: always,
-     label: "Ask or confirm the state",
-     try: "What state are you in?"}
-  - {id: age, n: 9, stage: get_to_know, level: must, when: always,
-     label: "Ask or confirm the age",
-     try: "And how old are you?"}
-  - {id: term_considered, n: 10, stage: get_to_know, level: good, when: comes_up,
-     label: "For a client 55 or younger, consider or compare Term"}
-  - {id: existing_coverage, n: 11, stage: get_to_know, level: must, when: always,
-     label: "Ask whether they already have life insurance",
-     try: "Do you already have any life insurance in place right now?"}
-  - {id: coverage_amount, n: 12, stage: get_to_know, level: good, when: comes_up,
-     label: "When they have coverage, ask how much and for how long",
-     try: "About how much coverage do you already have?"}
-  - {id: why_now, n: 13, stage: get_to_know, level: must, when: always,
-     label: "Ask why now, and let the client answer",
-     try: "What made you start thinking about getting something in place now?"}
+  - {id: price_objection_answered, n: 15, stage: pushback, level: must, needs: price_objection,
+     label: "Price too high: come back with a different offer",
+     try: "I hear you. Let me see what $7,500 looks like, or we can set the first payment for the day your check comes in."}
+  - {id: hesitation_asked, n: 16, stage: pushback, level: must, needs: hesitation,
+     label: "When the caller hesitates, ask what is holding them before agreeing to call back",
+     try: "Of course. Before I let you go, what's the part you want to think over? Is it the amount, or the monthly price?"}
+  - {id: callback_day_time, n: 17, stage: pushback, level: must, needs: callback,
+     label: "Give the callback a day and a time",
+     try: "I'll call you tomorrow at 2 o'clock your time. Does that work?"}
 
-  - {id: burial_or_cremation, n: 14, stage: wants, level: must, when: always,
-     label: "Ask burial or cremation",
-     try: "Would you want a traditional burial or would you rather be cremated?"}
-  - {id: usual_range_checked, n: 15, stage: wants, level: good, when: always,
-     label: "Give the usual range for that choice and check it against what the client had in mind",
-     try: "Does that sound pretty close to what you had in mind, or were you thinking about something different?"}
-
-  - {id: price_early_promised, n: 16, stage: price_budget, level: must, when: comes_up,
-     label: "When the client asks for the price early: promise it, and say you want to understand first",
-     try: "Absolutely, and I'm going to get you the price. I just want to understand what you're trying to accomplish first so I'm not throwing random numbers at you."}
-  - {id: no_quote_before_budget, n: 17, stage: price_budget, level: must, when: order_rule,
-     label: "Give no quote before you know the budget and the need"}
-  - {id: budget_comfortable, n: 18, stage: price_budget, level: must, when: always,
-     label: "Give the usual monthly range for their age and ask if it is comfortable",
-     try: "Is that somewhere within a comfortable range for you?"}
-  - {id: too_high_asked, n: 19, stage: price_budget, level: must, when: comes_up,
-     label: "When the client says it is too high: ask what would be comfortable, without embarrassing them",
-     try: "No problem. What would feel comfortable every month without putting you in a bind?"}
-
-  - {id: who_handles, n: 20, stage: family, level: must, when: always,
-     label: "Ask who would handle everything",
-     try: "God forbid something happened to you unexpectedly, who would be the person handling everything?"}
-  - {id: person_name, n: 21, stage: family, level: must, when: always,
-     label: "Learn that person's name",
-     try: "What's your wife's name?"}
-  - {id: name_used, n: 22, stage: family, level: good, when: always,
-     label: "Use the name afterwards, not \"your beneficiary\""}
-  - {id: without_coverage, n: 23, stage: family, level: must, when: always,
-     label: "Ask what it would look like for that person with nothing in place, then listen",
-     try: "So if something happened to you and nothing was in place, what would that look like for Mary?"}
-  - {id: one_follow_up, n: 24, stage: family, level: good, when: always,
-     label: "Follow with one question that fits the answer, not the whole list",
-     try: "Would she have the money available?"}
-  - {id: how_it_feels, n: 25, stage: family, level: must, when: always,
-     label: "Ask how it would feel to have it taken care of, and let the client say it in their own words",
-     try: "If you knew this was already taken care of and Mary didn't have to worry about finding the money, how would that make you feel?"}
-
-  - {id: cost_made_real, n: 26, stage: making_real, level: good, when: always,
-     label: "Make the cost real for this client, using what the client said",
-     try: "What's easier for a family to come up with unexpectedly, $5,000 or $15,000?"}
-  - {id: tied_to_person, n: 27, stage: making_real, level: good, when: always,
-     label: "Connect it back to the person they named",
-     try: "From everything you've told me about Mary, that's really what we're trying to prevent for her."}
-
-  - {id: health_not_first, n: 28, stage: health, level: must, when: order_rule,
-     label: "Ask the health questions after the conversation has started, not first"}
-  - {id: health_why, n: 29, stage: health, level: good, when: always,
-     label: "Explain why you are asking, and that there is no medical exam",
-     try: "I'm going to ask you a few health questions so I can figure out which company is going to treat you the best. There's no medical exam."}
-
-  - {id: one_solution, n: 30, stage: recommendation, level: must, when: always,
-     label: "Present one solution, not several carriers and prices",
-     try: "The company I'm recommending for you is [Carrier]."}
-  - {id: plan_said_plainly, n: 31, stage: recommendation, level: must, when: always,
-     label: "Say the carrier, the coverage amount and the monthly payment plainly",
-     try: "You'll have [amount] in coverage, and your monthly payment is [amount]."}
-  - {id: plan_type_and_wait, n: 32, stage: recommendation, level: must, when: always,
-     label: "Say the plan type in plain words, and the waiting period if the plan has one"}
-  - {id: tied_to_budget, n: 33, stage: recommendation, level: good, when: always,
-     label: "Tie it back to the person they named and the budget they gave",
-     try: "This gives you the protection we talked about for Mary without putting you outside the budget you gave me."}
-
-  - {id: next_steps, n: 34, stage: application, level: good, when: always,
-     label: "Explain what happens next",
-     try: "We're going to fill out the application and send it over to the insurance company for approval. I'll walk you through everything."}
-  - {id: payment_at_hand, n: 35, stage: application, level: must, when: always,
-     label: "Ask whether the payment information is at hand; if not, when it will be",
-     try: "You'll need access to the payment information the carrier requires. Do you have that available?"}
-  - {id: first_payment_date, n: 36, stage: application, level: good, when: always,
-     label: "Agree the first payment date with the client",
-     try: "If Friday works better, we may be able to set your first payment for Friday."}
-  - {id: why_sensitive, n: 37, stage: application, level: good, when: always,
-     label: "Explain why sensitive information is needed before asking for it",
-     try: "The carrier requires this next part to verify your identity."}
-  - {id: code_coming, n: 38, stage: application, level: good, when: comes_up,
-     label: "Tell the client a verification code is coming by text",
-     try: "They're going to send you a quick verification code by text."}
-
-  - {id: sent_for_decision, n: 39, stage: decision, level: good, when: always,
-     label: "Tell the client the application is being sent for a decision",
-     try: "I'm sending this over to [Carrier] now so we can get their decision."}
-  - {id: read_back, n: 40, stage: decision, level: must, when: always,
-     label: "Read back the carrier, coverage amount, monthly premium, draft date and beneficiary"}
-  - {id: change_explained, n: 41, stage: decision, level: must, when: comes_up,
-     label: "When the carrier changed the plan: explain exactly what changed, and do not open with \"Unfortunately\"",
-     try: "They did approve you. They made an adjustment to the plan based on the health information, so let me explain exactly what they approved."}
-  - {id: understood_check, n: 42, stage: decision, level: good, when: comes_up,
-     label: "After explaining a change, check the client understood",
-     try: "Does that make sense?"}
+  - {id: straight_to_application, n: 18, stage: closing, level: must, needs: buying_signal,
+     label: "At the first yes, move straight into the application",
+     try: "Great, let's get that in place for you. It takes about ten minutes. Who would you like as your beneficiary?"}
+  - {id: payment_at_hand, n: 19, stage: closing, level: must, needs: application_started,
+     label: "Check the bank details are to hand before starting the application",
+     try: "Do you have your bank card or a check handy? We'll need it at the end."}
+  - {id: plan_type_and_wait, n: 20, stage: closing, level: must, needs: application_started,
+     label: "Say the plan type plainly, and the waiting period if the plan has one",
+     try: "This is a whole life plan with full coverage from the first day."}
+  - {id: read_back, n: 21, stage: closing, level: must, needs: application_completed,
+     label: "Before the call ends, read back the carrier, the amount, the monthly price and the first payment date",
+     try: "So that's $10,000 with the carrier we chose, $58 a month, and the first payment comes out on the 3rd."}
+  - {id: text_check, n: 22, stage: closing, level: good, needs: application_started,
+     label: "Check the caller can receive a text before the application needs one"}
 
 # The ONLY flags there are. Each waits for a manager. `from_record: true` is raised by code from
 # the sender's own record, never by the model.
@@ -184,6 +124,7 @@ flag_types:
   - {id: health_answer_prejudged,      label: "Health answer pre-judged or recorded differently from what was said", severity: major}
   - {id: pressure_tactics,             label: "Shamed the client, or kept pushing after a clear no", severity: major}
   - {id: carrier_after_payment,        label: "Carrier named only after the payment details were taken", severity: major}
+  - {id: offensive_remarks,            label: "Remarks that could offend: about race, religion, sex or the like", severity: major}
 
 # Facts the sender's record may state about a call. Only values on `known` are accepted.
 record_facts:

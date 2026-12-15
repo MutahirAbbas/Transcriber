@@ -1,10 +1,10 @@
-"""Which moments of the script applied on a call, and the score. Pure, and the only place either
-is decided: the model says what it heard (yes / no / did not come up, and which stages started);
-nothing here takes a number or an "applied" from it.
+"""Which moments applied on a call, and the score. Pure, and the only place either is decided:
+the model says what happened on the call (the facts) and whether the agent did each thing
+(yes / no); nothing here takes a number or an "applied" from it.
 
-A call is judged only on the part of the script it reached. How far it got is read from the
-stages that started, never from one answer, so a stray line cannot make half the script look
-skipped.
+A moment applies only when the fact it needs is true. A caller who never hesitates cannot cost
+the agent the hesitation step, and a model that answers "did not come up" cannot hide a miss:
+the fact decides, not the answer.
 """
 from __future__ import annotations
 
@@ -15,60 +15,55 @@ RESULTS = ("done", "missed", "not_applicable", "not_heard")
 ANSWERS = ("yes", "no", "na")
 CALL_KINDS = ("first_conversation", "follow_up", "not_insurance")
 NO_SCORE = ("not_insurance", "too_short", "too_few_musts")
+ENDINGS = ("before_price", "after_price", "in_application", "application_done")
 
 Card = dict[str, Any]
 
 
-def _stage_order(card: Card) -> dict[str, int]:
-    return {s["id"]: i for i, s in enumerate(card["stages"])}
+def seconds(stamp: str) -> int:
+    minutes, secs = stamp.split(":")
+    return int(minutes) * 60 + int(secs)
 
 
-def _furthest(card: Card, started: list[str]) -> int | None:
-    order = _stage_order(card)
-    reached = [order[s] for s in started if s in order]
-    return max(reached) if reached else None
+def price_early(card: Card, facts: dict[str, bool], *, price_after_s: float | None, call_kind: str, cut: bool) -> str:
+    """Did the caller get a price soon, without having to ask twice. `price_after_s` is how long
+    after the agent's first words the first price came, when one came."""
+    if call_kind != "first_conversation":
+        return "not_applicable"
+    if not facts.get("price_given"):
+        if not facts.get("caller_asked_price"):
+            return "not_applicable"
+        return "not_heard" if cut else "missed"          # asked for a price and never got one
+    late = price_after_s is not None and price_after_s > card["scoring"]["price_within_s"]
+    return "missed" if late or facts.get("caller_asked_price_twice") else "done"
 
 
-def _first_stage(card: Card, started: list[str], call_kind: str, starts_at: str | None) -> int:
-    """Where judging begins. A follow-up that greets before it carries on is still a follow-up, so
-    without a stated start it begins at the first stage after the opening that it worked on."""
-    if call_kind != "follow_up":
-        return 0
-    order = _stage_order(card)
-    if starts_at in order:
-        return order[starts_at]
-    later = [order[s] for s in started if s in order and order[s] > 0]
-    return min(later) if later else 0
-
-
-def decide(card: Card, answers: dict[str, str], started: list[str], *, call_kind: str,
-           starts_at: str | None, sale: bool, cut: bool) -> dict[str, str]:
-    order = _stage_order(card)
-    furthest = _furthest(card, started)
-    first = _first_stage(card, started, call_kind, starts_at)
-    went_past_all = sale and not cut and furthest == len(card["stages"]) - 1
-    last_done: dict[str, int] = {}      # per stage, the latest moment done there; order rules move nothing
-    for m in card["moments"]:
-        if answers.get(m["id"]) == "yes" and m["when"] != "order_rule":
-            last_done[m["stage"]] = m["n"]
-
+def decide(card: Card, answers: dict[str, str], facts: dict[str, bool], computed: dict[str, str], *,
+           call_kind: str, cut: bool) -> dict[str, str]:
+    """`computed` carries the result of each moment the clock decides, by moment id."""
     out: dict[str, str] = {}
+    first = call_kind == "first_conversation"
     for m in card["moments"]:
         answer = answers.get(m["id"], "no")
-        place = order[m["stage"]]
-        if answer == "yes":
+        if call_kind == "not_insurance":
+            result = "not_applicable"
+        elif "computed" in m:
+            result = computed.get(m["id"], "not_applicable")
+        elif "needs" in m:
+            if not facts.get(m["needs"]) or (m.get("first_only") and not first):
+                result = "not_applicable"
+            elif answer == "yes":
+                result = "done"
+            else:
+                result = "not_heard" if cut else "missed"
+        elif not first:                                    # with nothing it needs, a moment belongs to a first conversation
+            result = "not_applicable"
+        elif answer == "yes":
             result = "done"
-        elif m["when"] == "order_rule":
-            result = "missed" if answer == "no" else "not_applicable"
-        elif m["when"] == "comes_up" and answer == "na":
+        elif answer == "na":
             result = "not_applicable"
-        elif place < first:
-            result = "not_applicable"
-        elif went_past_all or (furthest is not None and (
-                place < furthest or (place == furthest and m["n"] < last_done.get(m["stage"], 0)))):
-            result = "missed"
         else:
-            result = "not_heard" if cut else "not_applicable"
+            result = "not_heard" if cut else "missed"
         out[m["id"]] = result
     return out
 
@@ -102,21 +97,37 @@ def before_cap(card: Card, results: dict[str, str]) -> int | None:
     return min(100, int(total + Fraction(1, 2)))
 
 
-def no_score_reason(card: Card, results: dict[str, str], started: list[str], call_kind: str) -> str | None:
+def no_score_reason(card: Card, results: dict[str, str], facts: dict[str, bool], call_kind: str) -> str | None:
     if call_kind == "not_insurance":
         return "not_insurance"
-    furthest = _furthest(card, started)
-    short = _stage_order(card)[card["scoring"]["short_call_stage"]]
-    if call_kind == "first_conversation" and (furthest is None or furthest <= short):
-        return "too_short"
+    reached = facts.get("price_given") or facts.get("caller_asked_price") or facts.get("application_started")
+    if call_kind == "first_conversation" and not reached:
+        return "too_short"                                 # it ended before a price was even in question
     if _count(card, results, "must")[1] < card["scoring"]["min_musts"]:
         return "too_few_musts"
     return None
 
 
-def ended_at(card: Card, started: list[str], cut: bool) -> str | None:
-    furthest = _furthest(card, started)
-    return None if cut or furthest is None else card["stages"][furthest]["id"]
+def ended_at(facts: dict[str, bool], cut: bool) -> str | None:
+    """How far the call got, from what happened on it. Unknown when the recording was cut short."""
+    if cut:
+        return None
+    if facts.get("application_completed"):
+        return "application_done"
+    if facts.get("application_started"):
+        return "in_application"
+    return "after_price" if facts.get("price_given") else "before_price"
+
+
+def stage_starts(card: Card, fact_times: dict[str, str]) -> dict[str, str]:
+    """When each part of the call began, from the facts: the first part at the start, pushing back
+    at the first objection or hesitation, closing at the first yes or the application."""
+    starts = {card["stages"][0]["id"]: "00:00"}
+    for stage, names in (("pushback", ("price_objection", "hesitation")), ("closing", ("buying_signal", "application_started"))):
+        times = [fact_times[n] for n in names if n in fact_times]
+        if times and any(s["id"] == stage for s in card["stages"]):
+            starts[stage] = min(times, key=seconds)
+    return starts
 
 
 def stage_results(card: Card, results: dict[str, str], starts: dict[str, str]) -> list[dict[str, Any]]:
@@ -134,7 +145,7 @@ MAX_WORK_ON = 5      # the owner, 2026-12-14: a five-point list, so the page sta
 
 
 def pick_work_on(card: Card, results: dict[str, str], picks: list[str], most: int = MAX_WORK_ON) -> list[str]:
-    """The model's picks that really are missed Musts, most important first, then missed Musts in script order."""
+    """The model's picks that really are missed Musts, most important first, then missed Musts in order."""
     missed = [m["id"] for m in card["moments"] if m["level"] == "must" and results.get(m["id"]) == "missed"]
     chosen: list[str] = []
     for pick in [*picks, *missed]:
@@ -143,14 +154,15 @@ def pick_work_on(card: Card, results: dict[str, str], picks: list[str], most: in
     return chosen[:most]
 
 
-def miss_time(card: Card, moment_id: str, given: str | None, starts: dict[str, str]) -> str:
-    """Where to listen for something that was not said: the spot the model pointed at, else where
-    its stage began, else where the next stage that started began."""
+def miss_time(card: Card, moment_id: str, given: str | None, fact_times: dict[str, str]) -> tuple[str, bool]:
+    """Where to listen for something that was not done, and whether there are words there to show:
+    the spot the model pointed at, else the moment the situation came up (the caller's hesitation,
+    the price), which is a real place in the call. Failing both, the start, with nothing to show."""
     if given:
-        return given
-    order = _stage_order(card)
-    place = order[next(m["stage"] for m in card["moments"] if m["id"] == moment_id)]
-    for stage in card["stages"][place:]:
-        if stage["id"] in starts:
-            return starts[stage["id"]]
-    return "00:00"
+        return given, True
+    moment = next(m for m in card["moments"] if m["id"] == moment_id)
+    wanted = [moment["needs"]] if "needs" in moment else ["price_given", "caller_asked_price"] if "computed" in moment else []
+    for fact in wanted:
+        if fact in fact_times:
+            return fact_times[fact], True
+    return "00:00", False

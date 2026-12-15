@@ -51,18 +51,18 @@ def page(call: dict[str, Any], res: TranscriptResult, score: dict[str, Any], car
     if score.get("parse_error"):
         return "\n".join([*out, f"**The review did not finish:** {score.get('reason')}", ""])
     by_id = {m["id"]: m for m in card["moments"]}
-    stage_label = {s["id"]: s["label"] for s in card["stages"]}
+    ending_label = {e["id"]: e["label"] for e in card.get("endings") or card["stages"]}
     rows = {m["id"]: m for m in score["moments"]}
     new = (f"**{score['overall_score']} of 100**" + (f" (held at the cap; {score['score_before_cap']} before it)"
                                                       if score["overall_score"] != score["score_before_cap"] else "")
            if score["overall_score"] is not None else f"**No score**: {NO_SCORE.get(score['no_score_reason'], score['no_score_reason'])}")
     musts = [(sum(s["musts_done"] for s in score["stage_results"]), sum(s["musts_applied"] for s in score["stage_results"]))][0]
     goods = [(sum(s["goods_done"] for s in score["stage_results"]), sum(s["goods_applied"] for s in score["stage_results"]))][0]
-    ended = "not known, the recording was cut" if score["recording_cut"] else stage_label.get(score["ended_at"], "nothing started")
+    ended = "not known, the recording was cut" if score["recording_cut"] else ending_label.get(score["ended_at"], "not known")
     out += [
         f"- Old score: **{call.get('old_score', '—')}** (scorecard {call.get('old_scorecard_version', '?')})",
         f"- New score: {new}",
-        f"- {KINDS[score['call_kind']]} · length {_mmss(res.audio_duration_s)} · ended at: {ended}",
+        f"- {KINDS[score['call_kind']]} · length {_mmss(res.audio_duration_s)} · ended: {ended}",
         f"- Must {musts[0]} of {musts[1]} · Good {goods[0]} of {goods[1]}",
         f"- Agent on the record: {call.get('agent_name') or '—'} · heard on the call: {score.get('agent_name') or '—'}",
         "", score["summary"], "", "## Work on next", "",
@@ -103,8 +103,11 @@ def page(call: dict[str, Any], res: TranscriptResult, score: dict[str, Any], car
     out += [] if flags else ["- None."]
     listening = score["listening"]
     share = listening["discovery_talk_share"]
-    out += ["", "## Listening (beside the score, not part of it)", "",
-            f"- Agent's share of the talking in discovery: {'not measured' if share is None else f'{round(share * 100)}%'}",
+    price = listening.get("first_price_s")
+    out += ["", "## Beside the score, not part of it", "",
+            f"- First price: {'none given' if price is None else _mmss(price) + ' after the agent first spoke'}",
+            f"- A hesitation was let go without a question: {'yes' if listening.get('hesitation_let_go') else 'no'}",
+            f"- Agent's share of the talking before the price: {'not measured' if share is None else f'{round(share * 100)}%'}",
             f"- Next question followed what the client said: {listening['followed_client']['answer']}"
             + (f" (for example at {', '.join(listening['followed_client']['timestamps'])})" if listening['followed_client']['timestamps'] else ""),
             f"- Callback set with a day and a time: {listening['callback_set']}", "",
@@ -151,11 +154,11 @@ def run(in_dir: Path, out_dir: Path, twice: list[str], scorer: Any) -> str:
             continue
         meta = score["_meta"]
         tokens.append((meta.get("input_tokens") or 0, meta.get("output_tokens") or 0))
-        stages = {s["id"]: s["label"] for s in scorer.card["stages"]}
+        endings = {e["id"]: e["label"] for e in scorer.card.get("endings") or scorer.card["stages"]}
         musts = (sum(s["musts_done"] for s in score["stage_results"]), sum(s["musts_applied"] for s in score["stage_results"]))
         table.append(f"| {call['external_id']} | {call.get('old_score', '—')} | {'no score' if score['overall_score'] is None else score['overall_score']} "
                      f"| {'' if score['score_before_cap'] is None else score['score_before_cap']} | {KINDS[score['call_kind']]} "
-                     f"| {'cut' if score['recording_cut'] else stages.get(score['ended_at'], '—')} | {musts[0]} of {musts[1]} "
+                     f"| {'cut' if score['recording_cut'] else endings.get(score['ended_at'], '—')} | {musts[0]} of {musts[1]} "
                      f"| {sum(1 for f in score['findings'] if f['kind'] == 'flag')} | {tokens[-1][0]} / {tokens[-1][1]} |")
         if call["external_id"] in twice or "all" in twice:
             again = scorer.score(res)
@@ -166,7 +169,7 @@ def run(in_dir: Path, out_dir: Path, twice: list[str], scorer: Any) -> str:
                 repeats.append(f"- {call['external_id']}: {round(share * 100)}% of the {len(score['moments'])} answers the same; scores "
                                + ("not comparable" if gap is None else f"{score['overall_score']} and {again['overall_score']} ({gap} apart)")
                                + f"; counting only what both runs agree on: {'no score' if both is None else both} before any cap ({unsure} unsure)")
-    summary = ["# Trial of the script scorecard", "", f"Scorecard version {scorer.card['version']}, scorer {scorer.version}, model {scorer.model}.", "", *table, ""]
+    summary = ["# Trial of the scorecard", "", f"Scorecard version {scorer.card['version']}, scorer {scorer.version}, model {scorer.model}.", "", *table, ""]
     if repeats:
         summary += ["## The same call scored twice", "", "Accepted at 95% of answers the same and scores within 3 points.", "", *repeats, ""]
     if tokens:

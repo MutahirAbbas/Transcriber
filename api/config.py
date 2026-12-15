@@ -16,9 +16,10 @@ load_dotenv(ROOT / ".env")
 
 @dataclass(frozen=True)
 class Scorecard:
-    """One version of the scorecard, as the API and the screens use it. Version 6 scores a call
-    by the moments of the script; version 5 and earlier scored six weighted categories, and is
-    kept only to label the reviews it made."""
+    """One version of the scorecard, as the API and the screens use it. Version 7 scores a call
+    by how our best calls go; version 6 scored it against the written script, and version 5 and
+    earlier scored six weighted categories. The earlier ones are kept only to label the reviews
+    they made."""
     categories: list[str]          # v5: scorecard order — tie-break for "weakest". v6: none
     required_phrases: list[str]
     version: int = 2
@@ -33,6 +34,8 @@ class Scorecard:
     stages: list[dict] = field(default_factory=list)         # v6: {id, label}, in script order
     moments: list[dict] = field(default_factory=list)        # v6: {id, n, stage, level, when, label, try?, try_es?}
     scoring: dict = field(default_factory=dict)              # v6: the numbers the score is made with
+    endings: list[dict] = field(default_factory=list)        # v7: {id, label}, where a call can end
+    facts: list[dict] = field(default_factory=list)          # v7: {id, label}, what the model reports about the call
 
     def copy_for_review(self) -> dict:
         """The names in force when a review was scored, sent with it so the sender never needs
@@ -47,6 +50,8 @@ class Scorecard:
         }
         if self.moments:
             out.update(stages=self.stages, moments=self.moments, scoring=self.scoring)
+        if self.endings:
+            out.update(endings=self.endings, facts=self.facts)
         return out
 
 
@@ -104,8 +109,16 @@ def load_settings() -> Settings:
 
 def load_scorecard(path: Path) -> Scorecard:
     """The scorecard calls are scored with. Its moments stand where the coaching habits stood, in
-    the same shape, so whatever counts habits by id counts script moments."""
-    card = load_card(path)
+    the same shape, so whatever counts habits by id counts moments."""
+    return _moments_scorecard(load_card(path))
+
+
+def load_frozen_moments_scorecard(path: Path) -> Scorecard:
+    """A version that scored by moments (6 on) and no longer scores anything: read as it was written."""
+    return _moments_scorecard(load_frozen(path))
+
+
+def _moments_scorecard(card: dict) -> Scorecard:
     return Scorecard(
         categories=[],
         required_phrases=[r["phrase"] for r in card["required_phrases"]],
@@ -119,6 +132,8 @@ def load_scorecard(path: Path) -> Scorecard:
         stages=card["stages"],
         moments=card["moments"],
         scoring=card["scoring"],
+        endings=card.get("endings") or [],
+        facts=card.get("facts") or [],
     )
 
 
@@ -141,12 +156,15 @@ def load_frozen_scorecard(path: Path) -> Scorecard:
 
 
 FROZEN_VERSION = 5
+FROZEN_MOMENTS_VERSIONS = (6,)
 
 
 def load_scorecards(path: Path) -> dict[int, Scorecard]:
+    """Every version a stored review may have been scored with: the live one, and the frozen ones."""
     live = load_scorecard(path)
     frozen = load_frozen_scorecard(ROOT / "scoring" / f"scorecard.v{FROZEN_VERSION}.yaml")
-    return {frozen.version: frozen, live.version: live}
+    earlier = [load_frozen_moments_scorecard(ROOT / "scoring" / f"scorecard.v{v}.yaml") for v in FROZEN_MOMENTS_VERSIONS]
+    return {frozen.version: frozen, **{card.version: card for card in earlier}, live.version: live}
 
 
 def card_for(cards: dict[int, Scorecard], scorer_version: str | None) -> Scorecard:

@@ -1,9 +1,9 @@
 """The rules on the scorer's answer, enforced in code after the model replies.
 
 `normalize_score` is pure: anything structurally wrong raises ScoreInvalid (the call goes to
-`error` and Re-score retries). The model says what it heard: yes / no / did-not-come-up for each
-moment of the script, and which stages started. Which moments applied, the score, the cap, the
-things to work on and which flags exist are decided here and never taken from the model.
+`error` and Re-score retries). The model says what happened on the call (the facts, each with its
+time) and whether the agent did each thing (yes / no). Which moments applied, the score, the cap,
+the things to work on and which flags exist are decided here and never taken from the model.
 """
 from __future__ import annotations
 
@@ -201,23 +201,6 @@ def _retention(value: Any, card: dict[str, Any], outcome: str, known_sale: bool 
     return out
 
 
-def _stage_starts(value: Any, card: dict[str, Any]) -> dict[str, str]:
-    """Stage id → when it first started. A stage the scorecard does not have is left out."""
-    known = {s["id"] for s in card["stages"]}
-    out: dict[str, str] = {}
-    for entry in value if isinstance(value, list) else []:
-        if not isinstance(entry, dict) or entry.get("stage") not in known:
-            continue
-        try:
-            start = _mmss(entry.get("start"), "stages")
-        except ScoreInvalid:
-            continue
-        stage = entry["stage"]
-        if stage not in out or timestamp_s(start) < timestamp_s(out[stage]):
-            out[stage] = start
-    return out
-
-
 def _inside(ts: Any, duration_s: float) -> str | None:
     """A time in the call, or None: malformed, or past the end of the audio."""
     if not isinstance(ts, str):
@@ -229,12 +212,45 @@ def _inside(ts: Any, duration_s: float) -> str | None:
     return None if duration_s > 0 and timestamp_s(stamp) > duration_s + END_SLACK_S else stamp
 
 
+def _facts(value: Any, card: dict[str, Any], duration_s: float) -> tuple[dict[str, bool], dict[str, str]]:
+    """Exactly one answer for every fact on the scorecard, and the time of each one that happened.
+    A fact skipped, repeated or made up is retried: the facts decide which moments apply, so a
+    guess here would mark an agent for something that never came up, or hide something that did."""
+    if not isinstance(value, list):
+        raise ScoreInvalid("facts missing")
+    known = {f["id"] for f in card["facts"]}
+    happened: dict[str, bool] = {}
+    times: dict[str, str] = {}
+    for i, entry in enumerate(value):
+        where = f"facts[{i}]"
+        if not isinstance(entry, dict) or entry.get("id") not in known:
+            raise ScoreInvalid(f"{where}: not a fact on the scorecard")
+        if entry["id"] in happened:
+            raise ScoreInvalid(f"{where}: answered twice")
+        if entry.get("answer") not in ("yes", "no"):
+            raise ScoreInvalid(f"{where}: answer must be yes or no")
+        happened[entry["id"]] = entry["answer"] == "yes"
+        if happened[entry["id"]]:
+            stamp = _inside(entry.get("timestamp"), duration_s)
+            if stamp is None:
+                raise ScoreInvalid(f"{where}: a yes needs the time it happened")
+            times[entry["id"]] = stamp
+    if len(happened) != len(known):
+        raise ScoreInvalid(f"facts: {len(known) - len(happened)} of {len(known)} have no answer")
+    # asking twice is asking; a finished application was started. The model is not relied on to keep these in step.
+    for implied, by in (("caller_asked_price", "caller_asked_price_twice"), ("application_started", "application_completed")):
+        if happened.get(by) and not happened.get(implied):
+            happened[implied] = True
+            times.setdefault(implied, times[by])
+    return happened, times
+
+
 def _answers(value: Any, card: dict[str, Any], duration_s: float) -> dict[str, dict[str, Any]]:
     """Exactly one answer for every moment on the scorecard. A moment skipped, repeated or made up
     is retried rather than guessed: a guess either way would mark an agent for nothing, or hide a miss."""
     if not isinstance(value, list):
         raise ScoreInvalid("moments missing")
-    known = {m["id"] for m in card["moments"]}
+    known = {m["id"] for m in card["moments"] if "computed" not in m}     # the clock answers the rest
     out: dict[str, dict[str, Any]] = {}
     for i, entry in enumerate(value):
         where = f"moments[{i}]"
@@ -264,8 +280,13 @@ def _listening(value: Any, duration_s: float) -> dict[str, Any]:
     return {"followed_client": {"answer": answer, "timestamps": stamps}, "callback_set": callback}
 
 
-def _seconds(starts: dict[str, str], stage: str) -> float | None:
-    return float(timestamp_s(starts[stage])) if stage in starts else None
+def _agent_start_s(segments: Collection[Any], agent_speaker: str | None) -> float:
+    """When the agent first spoke: the clock for "how soon was a price given" starts there, not at
+    the ring or a hold message. The start of the recording when the speakers are not told apart."""
+    if agent_speaker is None:
+        return 0.0
+    starts = [getattr(seg, "start", None) for seg in segments if getattr(seg, "speaker", None) == agent_speaker]
+    return float(min((at for at in starts if at is not None), default=0.0))
 
 
 def normalize_score(data: Any, card: dict[str, Any], speakers: Collection[str] = (), known_sale: bool = False, *,
@@ -288,41 +309,38 @@ def _normalize(data: Any, card: dict[str, Any], speakers: Collection[str], known
         raise ScoreInvalid("call_kind is not one of the allowed values")
     agent_speaker = _opt_str(data.get("agent_speaker"))
     agent_speaker = agent_speaker if agent_speaker in speakers else None
-    stage_ids = [s["id"] for s in card["stages"]]
-    starts_at = data.get("starts_at") if call_kind == "follow_up" and data.get("starts_at") in stage_ids else None
-    starts = _stage_starts(data.get("stages"), card)
+    facts, fact_times = _facts(data.get("facts"), card, duration_s)
     answers = _answers(data.get("moments"), card, duration_s)
-    # An order rule answered yes or no says the thing happened (a price was quoted, a health question
-    # was asked), so its stage started, listed or not. The stage list alone proved unsteady: the
-    # same call listed "Health questions" on one run and left it out on the next.
-    for m in card["moments"]:
-        given = answers[m["id"]]
-        if m["when"] == "order_rule" and given["answer"] in ("yes", "no") and m["stage"] not in starts:
-            starts[m["stage"]] = given["timestamp"] or max(starts.values(), key=timestamp_s, default="00:00")
-    started = [s for s in stage_ids if s in starts]
     cut = duration_s >= CUT_AT_S
+    agent_start = _agent_start_s(segments, agent_speaker)
+    price_s = float(timestamp_s(fact_times["price_given"])) if "price_given" in fact_times else None
+    price_after = None if price_s is None else max(0.0, price_s - agent_start)
 
     # ---- decided here, from what the model heard ----
-    results = rules.decide(card, {i: a["answer"] for i, a in answers.items()}, started,
-                           call_kind=call_kind, starts_at=starts_at, sale=outcome == "sale", cut=cut)
+    computed = {m["id"]: rules.price_early(card, facts, price_after_s=price_after, call_kind=call_kind, cut=cut)
+                for m in card["moments"] if m.get("computed") == "price_early"}
+    results = rules.decide(card, {i: a["answer"] for i, a in answers.items()}, facts, computed, call_kind=call_kind, cut=cut)
+    starts = rules.stage_starts(card, fact_times)
     by_id = {m["id"]: m for m in card["moments"]}
     moment_rows = []
+    unasked = {"answer": "na", "timestamp": None, "note": None}
     for m in card["moments"]:
-        result, given = results[m["id"]], answers[m["id"]]
+        result, given = results[m["id"]], answers.get(m["id"], unasked)
         if result == "done":
-            stamp: str | None = given["timestamp"]
+            # a moment the clock decided has no time of its own: it happened when the price was given
+            stamp: str | None = given["timestamp"] or (fact_times.get("price_given") if "computed" in m else None)
+            pointed = False
         elif result == "missed":
-            stamp = rules.miss_time(card, m["id"], given["timestamp"], starts)
+            stamp, pointed = rules.miss_time(card, m["id"], given["timestamp"], fact_times)
         else:
-            stamp = None
+            stamp, pointed = None, False
         moment_rows.append({"id": m["id"], "result": result, "answer": given["answer"], "timestamp": stamp,
-                            # a miss the model pointed at has words to show; one it did not has only a place to listen from
-                            "pointed": result == "missed" and given["timestamp"] is not None,
-                            "note": given["note"] if result == "missed" else None})
+                            # a miss with a real spot in the call has words to show; one without has only a place to listen from
+                            "pointed": pointed, "note": given["note"] if result == "missed" else None})
     times = {row["id"]: row["timestamp"] for row in moment_rows}
     notes = {row["id"]: row["note"] for row in moment_rows}
 
-    reason = rules.no_score_reason(card, results, started, call_kind)
+    reason = rules.no_score_reason(card, results, facts, call_kind)
     before = None if reason else rules.before_cap(card, results)
     picks = data.get("work_on") if isinstance(data.get("work_on"), list) else []
     work_on = rules.pick_work_on(card, results, [p for p in picks if isinstance(p, str)])
@@ -349,8 +367,10 @@ def _normalize(data: Any, card: dict[str, Any], speakers: Collection[str], known
     overall = min(before, cap["max_score"]) if before is not None and capped else before
 
     listening = _listening(data.get("listening"), duration_s)
-    listening["discovery_talk_share"] = discovery_talk_share(
-        segments, agent_speaker, _seconds(starts, "get_to_know"), _seconds(starts, "recommendation"))
+    # how much of the talking the agent did before the price, and how long the caller waited for it
+    listening["discovery_talk_share"] = discovery_talk_share(segments, agent_speaker, agent_start, price_s)
+    listening["first_price_s"] = None if price_after is None else round(price_after)
+    listening["hesitation_let_go"] = results.get("hesitation_asked") == "missed"
     return {
         "agent_speaker": agent_speaker,
         "agent_name": _opt_str(data.get("agent_name")),
@@ -359,11 +379,11 @@ def _normalize(data: Any, card: dict[str, Any], speakers: Collection[str], known
         "sale": _sale(data.get("sale"), outcome),
         "summary": _text(data.get("summary"), "summary"),
         "call_kind": call_kind,
-        "starts_at": starts_at,
-        "phases": sorted(({"phase": s, "start": starts[s]} for s in started), key=lambda p: timestamp_s(p["start"])),
+        "facts": [{"id": f["id"], "happened": facts[f["id"]], "timestamp": fact_times.get(f["id"])} for f in card["facts"]],
+        "phases": sorted(({"phase": stage, "start": at} for stage, at in starts.items()), key=lambda p: timestamp_s(p["start"])),
         "moments": moment_rows,
         "stage_results": rules.stage_results(card, results, starts),
-        "ended_at": rules.ended_at(card, started, cut),
+        "ended_at": rules.ended_at(facts, cut),
         "recording_cut": cut,
         "overall_score": overall,
         "score_before_cap": before,

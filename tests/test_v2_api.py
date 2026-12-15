@@ -156,12 +156,16 @@ def test_scores_from_two_scorecards_are_never_averaged_together(client: TestClie
 
 def test_a_call_is_labelled_by_the_scorecard_that_scored_it(client: TestClient, app: FastAPI) -> None:
     scored(app, "old", v2_score())
+    scored(app, "script", v2_score(_meta={"scorer_version": "6.abc12345"}))
     scored(app, "new", v2_score(_meta={"scorer_version": f"{app.state.scorecard.version}.abc12345"}))
-    old, new = (client.get(f"/api/calls/{call_id}").json() for call_id in ("old", "new"))
+    old, script, new = (client.get(f"/api/calls/{call_id}").json() for call_id in ("old", "script", "new"))
     assert old["scorecard"]["version"] == 5 and old["scorecard"]["labels"]["value_presentation"] == "Value"
     assert old["weakest_label"] == "Compliance" and old["scorecard"]["moments"] == []
-    assert new["scorecard"]["version"] == 6 and new["scorecard"]["categories"] == []
-    assert len(new["scorecard"]["moments"]) == 42 and (new["scorecard"]["stages"][0]["id"], new["scorecard"]["stages"][0]["label"]) == ("opening", "Opening")
+    # a review scored against the written script still reads with that scorecard, though nothing is scored with it now
+    assert script["scorecard"]["version"] == 6 and len(script["scorecard"]["moments"]) == 42
+    assert (script["scorecard"]["stages"][0]["id"], script["scorecard"]["stages"][0]["label"]) == ("opening", "Opening")
+    assert new["scorecard"]["version"] == 7 and new["scorecard"]["categories"] == []
+    assert len(new["scorecard"]["moments"]) == 22 and (new["scorecard"]["stages"][0]["id"], new["scorecard"]["stages"][0]["label"]) == ("to_price", "Getting to the price")
 
 
 def test_time_left_counts_transcribing_and_separating(client: TestClient, app: FastAPI, add_call) -> None:

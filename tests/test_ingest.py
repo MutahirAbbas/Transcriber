@@ -24,7 +24,7 @@ from api.models import Call, CallStatus, utcnow
 from api.ratelimit import RateLimiter
 from api.worker import MAX_SCORE_ATTEMPTS, Worker
 from tests.conftest import make_transcript
-from tests.test_scorer import CARD as CARD_V6, answer as v6_answer, moment_answers
+from tests.test_scorer import CARD as CARD_LIVE, answer as live_answer, moment_answers
 from tests.test_v2_api import v2_score
 from transcribers.base import TranscriptResult
 
@@ -298,7 +298,7 @@ def test_a_finished_review_carries_everything_and_the_audio_is_gone(client: Test
     assert item["engine"]["transcriber"] == "whisper_local/whisper-large-v3-turbo"
     # scored by an earlier scorecard: it is sent with that scorecard's names and weights, not today's
     card = item["scorecard"]
-    assert card["version"] == 5 and app.state.scorecard.version == 6
+    assert card["version"] == 5 and app.state.scorecard.version == 7
     assert {"id": "compliance", "label": "Compliance", "weight": 15} in card["categories"]
     assert sum(c["weight"] for c in card["categories"]) == 100 and card["compliance_cap"] == {"if_any": "critical", "max_score": 3}
     assert "moments" not in card and "moments" not in item
@@ -466,38 +466,42 @@ def test_a_finished_call_leaves_in_progress(client: TestClient, app: FastAPI, se
 
 # ---- a review made with the script scorecard -----------------------------------------
 
-def v6_score(**over: Any) -> dict:
+def live_score(**over: Any) -> dict:
     """A finished score as the scorer hands it to the worker."""
     from scoring.output import normalize_score
-    out = normalize_score(v6_answer(**over), CARD_V6, speakers={"SPEAKER_0"})
-    out["_meta"] = {**out["_meta"], "scorer_version": "6.abc12345", "scorer_model": "claude-test"}
+    out = normalize_score(live_answer(**over), CARD_LIVE, speakers={"SPEAKER_0"})
+    out["_meta"] = {**out["_meta"], "scorer_version": "7.abc12345", "scorer_model": "claude-test"}
     return out
 
 
 def test_a_new_review_carries_what_the_agent_did_and_missed(client: TestClient, app: FastAPI, settings: Settings, hand_over) -> None:
     hand_over("opp1:rec1", agent_name="Josh")
-    score = v6_score(moments=moment_answers(who_handles={"answer": "no", "note": "Went straight to health."}, read_back="no"),
-                     work_on=["who_handles"])
+    score = live_score(moments=moment_answers(hesitation_asked={"answer": "no", "note": "Gave his number at once."}, read_back="no"),
+                     work_on=["hesitation_asked"])
     _finish(app, settings, "tqc-opp1-rec1", Scorer([score]))
     item = client.get("/api/ingest/calls/opp1:rec1", headers=H).json()
     assert item["status"] == "done" and item["overall_score"] == score["overall_score"] == item["score_before_cap"]
     assert item["scores"] is None                       # no category scores any more
-    assert (item["call_kind"], item["ended_at"], item["recording_cut"], item["no_score_reason"]) == ("first_conversation", "decision", False, None)
-    assert item["work_on"] == ["who_handles", "read_back"]
+    assert (item["call_kind"], item["ended_at"], item["recording_cut"], item["no_score_reason"]) == ("first_conversation", "application_done", False, None)
+    assert item["work_on"] == ["hesitation_asked", "read_back"]
     missed = {m["id"]: m for m in item["moments"] if m["result"] == "missed"}
-    assert set(missed) == {"who_handles", "read_back"} and missed["who_handles"]["note"] == "Went straight to health."
-    family = next(s for s in item["stage_results"] if s["stage"] == "family")
-    assert (family["label"], family["musts_done"], family["musts_applied"]) == ("Family", 3, 4)
+    assert set(missed) == {"hesitation_asked", "read_back"} and missed["hesitation_asked"]["note"] == "Gave his number at once."
+    assert (missed["hesitation_asked"]["timestamp"], missed["hesitation_asked"]["pointed"]) == ("04:00", True)     # where the caller hesitated
+    pushback = next(s for s in item["stage_results"] if s["stage"] == "pushback")
+    assert (pushback["label"], pushback["musts_done"], pushback["musts_applied"]) == ("When the caller pushes back", 2, 3)
     assert item["listening"]["followed_client"]["answer"] == "mostly" and item["record_facts"] == {}
-    # the two things to work on stand where coaching habits stood, in the scorecard's own words
+    assert (item["listening"]["first_price_s"], item["listening"]["hesitation_let_go"]) == (120, True)
+    # the things to work on stand where coaching habits stood, in the scorecard's own words
     coach = [f for f in item["findings"] if f["kind"] == "coach"]
-    assert [f["coach_type"] for f in coach] == ["who_handles", "read_back"]
+    assert [f["coach_type"] for f in coach] == ["hesitation_asked", "read_back"]
     card = item["scorecard"]
-    assert card["version"] == 6 and card["categories"] == [] and card["compliance_cap"] == {}
-    habit = next(c for c in card["coach_types"] if c["id"] == "who_handles")
-    assert habit == {"id": "who_handles", "category": "family", "label": "Ask who would handle everything",
-                     "try": "God forbid something happened to you unexpectedly, who would be the person handling everything?"}
-    assert len(card["moments"]) == 42 and [s["id"] for s in card["stages"]][0] == "opening"
+    assert card["version"] == 7 and card["categories"] == [] and card["compliance_cap"] == {}
+    habit = next(c for c in card["coach_types"] if c["id"] == "hesitation_asked")
+    assert habit == {"id": "hesitation_asked", "category": "pushback",
+                     "label": "When the caller hesitates, ask what is holding them before agreeing to call back",
+                     "try": "Of course. Before I let you go, what's the part you want to think over? Is it the amount, or the monthly price?"}
+    assert len(card["moments"]) == 22 and [s["id"] for s in card["stages"]] == ["to_price", "pushback", "closing"]
+    assert {"id": "after_price", "label": "After the price"} in card["endings"] and len(card["facts"]) == 9
     assert card["scoring"]["flag_cap"] == {"if_any": "critical", "max_score": 50}
     assert {"id": "knows_carrier", "label": "The customer was told the carrier's name and acknowledged it"} in card["retention_signals"]
     assert {"id": "ignored_end_request", "label": "Carried on after the client asked to end the call", "severity": "critical"} in card["flag_types"]
@@ -505,7 +509,7 @@ def test_a_new_review_carries_what_the_agent_did_and_missed(client: TestClient, 
 
 def test_a_review_with_no_score_says_why(client: TestClient, app: FastAPI, settings: Settings, hand_over) -> None:
     hand_over("opp1:rec1")
-    _finish(app, settings, "tqc-opp1-rec1", Scorer([v6_score(call_kind="not_insurance", call_outcome="wrong_number", sale=None)]))
+    _finish(app, settings, "tqc-opp1-rec1", Scorer([live_score(call_kind="not_insurance", call_outcome="wrong_number", sale=None)]))
     item = client.get("/api/ingest/calls/opp1:rec1", headers=H).json()
     assert item["status"] == "done" and item["overall_score"] is None and item["no_score_reason"] == "not_insurance"
 
@@ -554,9 +558,9 @@ def test_the_sender_can_ask_for_a_call_to_be_scored_again_and_the_earlier_score_
     again = client.post("/api/ingest/calls/opp1:rec1/rescore", headers=H)       # asked twice while it runs: still one re-score
     assert again.status_code == 200 and app.state.jobs.empty()
 
-    _finish(app, settings, "tqc-opp1-rec1", Scorer([v6_score()]))
+    _finish(app, settings, "tqc-opp1-rec1", Scorer([live_score()]))
     now = client.get("/api/ingest/calls/opp1:rec1", headers=H).json()
-    assert now["status"] == "done" and now["scorecard"]["version"] == 6 and now["overall_score"] == 100
+    assert now["status"] == "done" and now["scorecard"]["version"] == 7 and now["overall_score"] == 100
     history = json.loads(_get(app, "tqc-opp1-rec1").score_history)
     assert [(h["scorer_version"], h["overall_score"]) for h in history] == [("2.abc12345", 36)]
     assert "tqc-opp1-rec1" not in [p.stem for p in settings.uploads_dir.glob("*")]      # no audio was needed or kept
@@ -599,12 +603,12 @@ def test_making_a_review_live_needs_the_key_and_a_known_call(client: TestClient,
 # ---- the sale check ------------------------------------------------------------------
 
 def _answer(card: dict, **over: Any) -> dict:
-    return v6_answer(**over)
+    return live_answer(**over)
 
 
 def test_a_sale_gets_one_answer_per_signal_and_anything_odd_is_unclear() -> None:
     from scoring.output import normalize_score
-    card = CARD_V6
+    card = CARD_LIVE
     given = [{"signal": "knows_carrier", "answer": "yes", "timestamp": "12:36"},
              {"signal": "unsure_at_close", "answer": "maybe", "timestamp": "20:00"},
              {"signal": "confirmed_amount", "answer": "no", "timestamp": "not a time"},
@@ -621,25 +625,25 @@ def test_a_sale_gets_one_answer_per_signal_and_anything_odd_is_unclear() -> None
 def test_a_call_that_was_not_a_sale_has_no_sale_check_whatever_the_model_says() -> None:
     from scoring.output import normalize_score
     given = [{"signal": "knows_carrier", "answer": "yes", "timestamp": "12:36"}]
-    out = normalize_score(_answer(CARD_V6, call_outcome="callback", sale=None, retention=given), CARD_V6, speakers={"SPEAKER_0"})
+    out = normalize_score(_answer(CARD_LIVE, call_outcome="callback", sale=None, retention=given), CARD_LIVE, speakers={"SPEAKER_0"})
     assert out["retention"] is None
 
 
 def test_the_sale_check_never_fails_a_review_when_it_is_missing_altogether() -> None:
     from scoring.output import normalize_score
-    out = normalize_score(_answer(CARD_V6), CARD_V6, speakers={"SPEAKER_0"})["retention"]
+    out = normalize_score(_answer(CARD_LIVE), CARD_LIVE, speakers={"SPEAKER_0"})["retention"]
     assert {r["answer"] for r in out} == {"unclear"}
 
 
 def test_only_the_four_serious_flags_can_cap_the_score() -> None:
-    assert sorted(f["id"] for f in CARD_V6["flag_types"] if f["severity"] == "critical") == [
+    assert sorted(f["id"] for f in CARD_LIVE["flag_types"] if f["severity"] == "critical") == [
         "agent_handled_esign", "approval_before_uw", "ignored_end_request", "waiting_period_played_down"]
 
 
 def test_the_record_saying_application_gets_the_sale_check_even_when_the_call_reads_as_a_callback(
         client: TestClient, app: FastAPI, settings: Settings, hand_over) -> None:
     from scoring.output import normalize_score
-    card = CARD_V6
+    card = CARD_LIVE
     given = [{"signal": "knows_carrier", "answer": "yes", "timestamp": "12:36"}]
     callback = _answer(card, call_outcome="callback", sale=None, retention=given)
     assert normalize_score(callback, card, speakers={"SPEAKER_0"})["retention"] is None

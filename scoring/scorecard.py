@@ -9,7 +9,7 @@ import yaml
 
 SEVERITIES = ("critical", "major")
 LEVELS = ("must", "good")
-WHENS = ("always", "comes_up", "order_rule")
+COMPUTED = ("price_early",)
 
 
 def load_card(path: Path) -> dict[str, Any]:
@@ -30,29 +30,44 @@ def _whole(value: Any, least: int = 0) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= least
 
 
+def _named(rows: list[dict[str, Any]], what: str) -> list[str]:
+    ids = [r.get("id") for r in rows]
+    out = [f"{what} ids must be unique"] if len(set(ids)) != len(ids) else []
+    return out + [f"{what} {r.get('id')} has no label" for r in rows if not r.get("label")]
+
+
 def _problems(card: dict[str, Any]) -> list[str]:
-    out: list[str] = []
     stages = card.get("stages") or []
     stage_ids = [s.get("id") for s in stages]
-    if len(set(stage_ids)) != len(stage_ids):
-        out.append("stage ids must be unique")
-    out += [f"stage {s.get('id')} has no label" for s in stages if not s.get("label")]
+    out = _named(stages, "stage")
     out += [f"stage {s.get('id')} does not say when it starts" for s in stages if not s.get("starts_when")]
+    facts = card.get("facts") or []
+    fact_ids = {f.get("id") for f in facts}
+    out += _named(facts, "fact")
+    endings = card.get("endings") or []
+    out += _named(endings, "ending")
+    if {e.get("id") for e in endings} != {"before_price", "after_price", "in_application", "application_done"}:
+        out.append("endings must be before_price, after_price, in_application and application_done")
+    out += [f"fact {name} is used by the rules and is not on the scorecard" for name in
+            ("price_given", "caller_asked_price", "caller_asked_price_twice", "price_objection", "hesitation",
+             "buying_signal", "application_started", "application_completed") if name not in fact_ids]
 
     moments = card.get("moments") or []
     ids = [m.get("id") for m in moments]
     if len(set(ids)) != len(ids):
         out.append("moment ids must be unique")
     if [m.get("n") for m in moments] != list(range(1, len(moments) + 1)):
-        out.append("moments must be numbered 1, 2, 3… in script order")
+        out.append("moments must be numbered 1, 2, 3… in order")
     for m in moments:
         name = m.get("id")
         if m.get("stage") not in stage_ids:
             out.append(f"moment {name} is in unknown stage {m.get('stage')}")
         if m.get("level") not in LEVELS:
             out.append(f"moment {name}: level must be one of {', '.join(LEVELS)}")
-        if m.get("when") not in WHENS:
-            out.append(f"moment {name}: when must be one of {', '.join(WHENS)}")
+        if "needs" in m and m["needs"] not in fact_ids:
+            out.append(f"moment {name} needs unknown fact {m['needs']}")
+        if "computed" in m and (m["computed"] not in COMPUTED or "needs" in m):
+            out.append(f"moment {name}: computed must be one of {', '.join(COMPUTED)}, and takes no needs")
         if not m.get("label"):
             out.append(f"moment {name} has no label")
         if "weight" in m and not _whole(m["weight"], 1):
@@ -60,15 +75,14 @@ def _problems(card: dict[str, Any]) -> list[str]:
     order = {s: i for i, s in enumerate(stage_ids)}
     places = [order[m["stage"]] for m in moments if m.get("stage") in order]
     if places != sorted(places):
-        out.append("moments must follow the script order of their stages")
+        out.append("moments must follow the order of their stages")
 
     scoring = card.get("scoring") or {}
-    if not _whole(scoring.get("good_lift")):
-        out.append("scoring.good_lift must be a whole number")
-    if not _whole(scoring.get("min_musts")):
-        out.append("scoring.min_musts must be a whole number")
-    if scoring.get("short_call_stage") not in stage_ids:
-        out.append("scoring.short_call_stage must be a stage")
+    for key in ("good_lift", "min_musts"):
+        if not _whole(scoring.get(key)):
+            out.append(f"scoring.{key} must be a whole number")
+    if not _whole(scoring.get("price_within_s"), 1):
+        out.append("scoring.price_within_s must be a whole number of seconds")
     cap = scoring.get("flag_cap") or {}
     if cap.get("if_any") not in SEVERITIES or not _whole(cap.get("max_score")):
         out.append("scoring.flag_cap needs if_any and max_score")

@@ -18,14 +18,38 @@ from transcribers.base import Segment, TranscriptResult
 
 CARD = load_card(ROOT / "scoring" / "scorecard.yaml")
 STAGES = [s["id"] for s in CARD["stages"]]
+ASKED = [m for m in CARD["moments"] if "computed" not in m]      # the moments the model answers
+
+# A first conversation on which everything came up, in order: a price at two minutes, an objection,
+# a hesitation, a yes, an application that was finished, and a call back agreed at the end.
+HAPPENED = {"price_given": "02:00", "price_objection": "03:00", "hesitation": "04:00", "buying_signal": "05:00",
+            "application_started": "06:00", "application_completed": "09:00", "callback": "09:30"}
+
+
+def fact_answers(**changes: Any) -> list[dict[str, Any]]:
+    """Every fact in HAPPENED at its time, the caller never having to ask for a price. A change
+    is an answer ("no"), a time, or a whole entry."""
+    out = []
+    for f in CARD["facts"]:
+        entry: dict[str, Any] = {"id": f["id"], "answer": "yes" if f["id"] in HAPPENED else "no", "timestamp": HAPPENED.get(f["id"])}
+        change = changes.get(f["id"])
+        if isinstance(change, dict):
+            entry.update(change)
+        elif change in ("yes", "no"):
+            entry.update(answer=change, timestamp=entry["timestamp"] if change == "yes" else None)
+        elif change:
+            entry.update(answer="yes", timestamp=change)
+        if entry["answer"] == "yes" and entry["timestamp"] is None:
+            entry["timestamp"] = "00:30"
+        out.append(entry)
+    return out
 
 
 def moment_answers(**changes: Any) -> list[dict[str, Any]]:
-    """Every always-moment and both order rules done at 00:01; nothing else came up. A change is
-    an answer ("no"), or a whole entry."""
+    """Everything the model is asked about done at 00:01. A change is an answer ("no"), or a whole entry."""
     out = []
-    for m in CARD["moments"]:
-        entry: dict[str, Any] = {"id": m["id"], "answer": "na" if m["when"] == "comes_up" else "yes", "timestamp": None, "note": None}
+    for m in ASKED:
+        entry: dict[str, Any] = {"id": m["id"], "answer": "yes", "timestamp": None, "note": None}
         change = changes.get(m["id"])
         if isinstance(change, dict):
             entry.update(change)
@@ -43,12 +67,11 @@ def answer(**changes: Any) -> dict[str, Any]:
         "agent_name": "Josh",
         "customer": {"first_name": "Gary", "last_name": "Jones", "age": 75, "state": "Maryland"},
         "call_kind": "first_conversation",
-        "starts_at": None,
         "call_outcome": "sale",
         "sale": {"coverage_usd": 11000, "premium_monthly_usd": 113, "carrier": "Aflac", "plan_type": "level"},
         "offered_coverage_usd": 11000,
         "summary": "A summary.",
-        "stages": [{"stage": s, "start": "00:00"} for s in STAGES],
+        "facts": fact_answers(),
         "moments": moment_answers(),
         "work_on": [],
         "findings": [{"kind": "good", "timestamp": "00:02", "text": "z"}],
@@ -77,21 +100,22 @@ def result_of(out: dict[str, Any], moment: str) -> dict[str, Any]:
 def test_a_good_answer_passes_through() -> None:
     out = norm(answer())
     assert out["agent_name"] == "Josh" and out["sale"]["carrier"] == "Aflac"
-    assert out["call_kind"] == "first_conversation" and out["ended_at"] == "decision"
+    assert out["call_kind"] == "first_conversation" and out["ended_at"] == "application_done"
     assert out["overall_score"] == out["score_before_cap"] == 100 and out["no_score_reason"] is None
-    assert [p["phase"] for p in out["phases"]] == STAGES
-    assert len(out["moments"]) == 42 and "scores" not in out
-    assert out["listening"] == {"followed_client": {"answer": "mostly", "timestamps": ["00:02"]},
-                                "callback_set": "na", "discovery_talk_share": None}
+    assert [(p["phase"], p["start"]) for p in out["phases"]] == [("to_price", "00:00"), ("pushback", "03:00"), ("closing", "05:00")]
+    assert len(out["moments"]) == len(CARD["moments"]) == 22 and "scores" not in out
+    assert {f["id"]: (f["happened"], f["timestamp"]) for f in out["facts"]}["price_given"] == (True, "02:00")
+    assert out["listening"] == {"followed_client": {"answer": "mostly", "timestamps": ["00:02"]}, "callback_set": "na",
+                                "discovery_talk_share": None, "first_price_s": 120, "hesitation_let_go": False}
     assert out["offered_coverage_usd"] == 11000 and out["record_facts"] == {}
 
 
 def test_the_score_is_made_in_code_and_any_figure_from_the_model_is_ignored() -> None:
-    data = answer(moments=moment_answers(read_back="no", who_for="no"), overall_score=3, score_before_cap=3,
-                  stage_results=[], ended_at="opening", no_score_reason="too_short")
+    data = answer(moments=moment_answers(read_back="no", price_fits="no"), overall_score=3, score_before_cap=3,
+                  stage_results=[], ended_at="before_price", no_score_reason="too_short")
     out = norm(data)
-    assert out["overall_score"] == out["score_before_cap"] == 99       # 17 of 19 Musts is 89.5, plus the whole lift
-    assert out["ended_at"] == "decision" and out["no_score_reason"] is None
+    assert out["overall_score"] == out["score_before_cap"] == 95       # 11 of 13 Musts is 84.6, plus the whole lift
+    assert out["ended_at"] == "application_done" and out["no_score_reason"] is None
     assert result_of(out, "read_back")["result"] == "missed"
 
 
@@ -99,6 +123,7 @@ def test_the_score_is_made_in_code_and_any_figure_from_the_model_is_ignored() ->
     (lambda m: m.pop(), "have no answer"),
     (lambda m: m.append(dict(m[0])), "answered twice"),
     (lambda m: m.append({"id": "made_up", "answer": "yes", "timestamp": "00:01"}), "not a moment"),
+    (lambda m: m.append({"id": "price_early", "answer": "yes", "timestamp": "00:01"}), "not a moment"),   # the clock's, not the model's
     (lambda m: m[0].update(answer="maybe"), "answer must be"),
     (lambda m: m[0].update(timestamp=None), "a yes needs the time"),
     (lambda m: m[0].update(timestamp="soon"), "a yes needs the time"),
@@ -110,66 +135,120 @@ def test_a_moment_answered_wrongly_is_invalid_never_guessed(change, problem: str
         norm(answer(moments=moments))
 
 
+@pytest.mark.parametrize("change, problem", [
+    (lambda f: f.pop(), "have no answer"),
+    (lambda f: f.append(dict(f[0])), "answered twice"),
+    (lambda f: f.append({"id": "made_up", "answer": "yes", "timestamp": "00:01"}), "not a fact"),
+    (lambda f: f[0].update(answer="na"), "answer must be yes or no"),
+    (lambda f: f[0].update(timestamp=None), "a yes needs the time"),
+])
+def test_a_fact_answered_wrongly_is_invalid_never_guessed(change, problem: str) -> None:
+    facts = fact_answers()
+    change(facts)
+    with pytest.raises(ScoreInvalid, match=problem):
+        norm(answer(facts=facts))
+    with pytest.raises(ScoreInvalid, match="facts missing"):
+        norm(answer(facts=None))
+
+
 def test_a_yes_needs_a_time_inside_the_call() -> None:
-    late = moment_answers(intro={"answer": "yes", "timestamp": "09:00"})
+    late = moment_answers(greeting_intro={"answer": "yes", "timestamp": "12:00"})
     with pytest.raises(ScoreInvalid, match="a yes needs the time"):
-        norm(answer(moments=late), duration_s=120.0)
-    assert norm(answer(moments=moment_answers(intro={"answer": "yes", "timestamp": "02:03"})), duration_s=120.0)
+        norm(answer(moments=late), duration_s=600.0)
+    assert norm(answer(moments=moment_answers(greeting_intro={"answer": "yes", "timestamp": "10:03"})), duration_s=600.0)
 
 
-def test_a_miss_the_model_pointed_at_keeps_its_time_and_one_it_did_not_gets_its_stage() -> None:
-    stages = [{"stage": s, "start": f"{i:02d}:00"} for i, s in enumerate(STAGES)]
-    out = norm(answer(stages=stages, moments=moment_answers(
-        too_high_asked={"answer": "no", "timestamp": "03:20", "note": "Client said it was too much; agent moved on."},
-        burial_or_cremation="no", read_back={"answer": "no", "timestamp": "99:00"})), duration_s=900.0)
-    pointed, plain, bad = (result_of(out, m) for m in ("too_high_asked", "burial_or_cremation", "read_back"))
-    assert (pointed["timestamp"], pointed["pointed"], pointed["note"]) == ("03:20", True, "Client said it was too much; agent moved on.")
-    assert (plain["timestamp"], plain["pointed"], plain["note"]) == ("02:00", False, None)      # where "What they want" began
-    assert (bad["timestamp"], bad["pointed"]) == ("09:00", False)     # a time past the end is dropped, not trusted
+def test_a_miss_points_at_the_spot_given_or_at_the_moment_the_situation_came_up() -> None:
+    out = norm(answer(moments=moment_answers(
+        price_objection_answered={"answer": "no", "timestamp": "03:20", "note": "Client said it was too much; agent said no problem."},
+        hesitation_asked="no", who_for="no", read_back={"answer": "no", "timestamp": "99:00"})), duration_s=900.0)
+    pointed, at_fact, plain, bad = (result_of(out, m) for m in ("price_objection_answered", "hesitation_asked", "who_for", "read_back"))
+    assert (pointed["timestamp"], pointed["pointed"], pointed["note"]) == ("03:20", True, "Client said it was too much; agent said no problem.")
+    assert (at_fact["timestamp"], at_fact["pointed"]) == ("04:00", True)     # where the caller hesitated: there are words there
+    assert (plain["timestamp"], plain["pointed"], plain["note"]) == ("00:00", False, None)    # never asked, nowhere to point
+    assert (bad["timestamp"], bad["pointed"]) == ("09:00", True)      # a time past the end is dropped for the fact's own
 
 
 def test_a_note_is_kept_only_on_a_miss_and_cut_short() -> None:
-    out = norm(answer(moments=moment_answers(intro={"answer": "yes", "note": "n" * 900}, who_for={"answer": "no", "note": "n" * 900})))
-    assert result_of(out, "intro")["note"] is None and len(result_of(out, "who_for")["note"]) == 300
+    out = norm(answer(moments=moment_answers(greeting_intro={"answer": "yes", "note": "n" * 900}, who_for={"answer": "no", "note": "n" * 900})))
+    assert result_of(out, "greeting_intro")["note"] is None and len(result_of(out, "who_for")["note"]) == 300
 
 
-def test_a_stage_the_scorecard_does_not_have_is_left_out() -> None:
-    out = norm(answer(moments=moment_answers(no_quote_before_budget="na", health_not_first="na"),
-                      stages=[{"stage": "opening", "start": "00:00"}, {"stage": "small_talk", "start": "00:30"},
-                              {"stage": "get_to_know", "start": "whenever"}, {"stage": "wants", "start": "05:00"},
-                              {"stage": "wants", "start": "03:00"}]))
-    assert [(p["phase"], p["start"]) for p in out["phases"]] == [("opening", "00:00"), ("wants", "03:00")]
-    assert out["ended_at"] == "wants"
+# ---- the facts decide what applied ---------------------------------------------------
+
+def test_a_step_applies_only_when_its_situation_came_up() -> None:
+    out = norm(answer(facts=fact_answers(hesitation="no", price_objection="no"), moments=moment_answers(hesitation_asked="no", price_objection_answered="no")))
+    assert result_of(out, "hesitation_asked")["result"] == result_of(out, "price_objection_answered")["result"] == "not_applicable"
+    assert out["overall_score"] == 100                                 # nothing the caller never raised can cost the agent
+    assert out["listening"]["hesitation_let_go"] is False
 
 
-def test_an_answered_order_rule_shows_its_stage_started_even_when_the_list_leaves_it_out() -> None:
-    listed = [{"stage": "opening", "start": "00:00"}, {"stage": "get_to_know", "start": "00:40"}, {"stage": "wants", "start": "02:00"}]
-    family = {m["id"]: "no" for m in CARD["moments"] if m["stage"] == "family" and m["when"] == "always"}
-    asked = norm(answer(call_outcome="no_sale", sale=None, stages=listed,
-                        moments=moment_answers(**family, health_not_first={"answer": "yes", "timestamp": "03:10"}, no_quote_before_budget="na")))
-    assert asked["ended_at"] == "health" and {"phase": "health", "start": "03:10"} in asked["phases"]
-    assert result_of(asked, "who_handles")["result"] == "missed"          # the call went past the family questions
-    never = norm(answer(call_outcome="no_sale", sale=None, stages=listed,
-                        moments=moment_answers(**family, health_not_first="na", no_quote_before_budget="na")))
-    assert never["ended_at"] == "wants" and result_of(never, "who_handles")["result"] == "not_applicable"
-    assert result_of(asked, "who_handles")["answer"] == "no"              # what the model said is kept beside what was decided
+def test_the_model_cannot_hide_a_miss_by_saying_it_did_not_come_up() -> None:
+    out = norm(answer(moments=moment_answers(hesitation_asked="na")))   # the facts say the caller hesitated at 04:00
+    row = result_of(out, "hesitation_asked")
+    assert (row["result"], row["answer"], row["timestamp"]) == ("missed", "na", "04:00")
+    assert out["listening"]["hesitation_let_go"] is True
+    assert out["score_before_cap"] == 100                               # 12 of 13 is 92.3, and the whole lift takes it to the top
 
 
-def test_starts_at_counts_only_on_a_follow_up() -> None:
-    assert norm(answer(starts_at="recommendation"))["starts_at"] is None
-    assert norm(answer(call_kind="follow_up", starts_at="recommendation"))["starts_at"] == "recommendation"
-    assert norm(answer(call_kind="follow_up", starts_at="somewhere"))["starts_at"] is None
+def test_a_fact_that_implies_another_is_not_left_to_the_model() -> None:
+    out = norm(answer(facts=fact_answers(price_given="no", caller_asked_price="no", caller_asked_price_twice="01:10",
+                                         application_started="no", application_completed="08:00")))
+    happened = {f["id"]: (f["happened"], f["timestamp"]) for f in out["facts"]}
+    assert happened["caller_asked_price"] == (True, "01:10") and happened["application_started"] == (True, "08:00")
+
+
+def test_a_follow_up_is_not_judged_on_getting_to_the_price() -> None:
+    out = norm(answer(call_kind="follow_up"))
+    to_price = {m["id"] for m in CARD["moments"] if m["stage"] == "to_price"}
+    assert {row["result"] for row in out["moments"] if row["id"] in to_price} == {"not_applicable"}
+    assert result_of(out, "payment_at_hand")["result"] == result_of(out, "hesitation_asked")["result"] == "done"
+    assert out["overall_score"] == 100 and out["no_score_reason"] is None
+
+
+def test_the_clock_decides_whether_the_price_came_soon_enough() -> None:
+    def early(**facts: Any) -> dict[str, Any]:
+        return result_of(norm(answer(facts=fact_answers(**facts)), duration_s=1800.0), "price_early")
+    assert (early()["result"], early()["timestamp"]) == ("done", "02:00")
+    assert (early(price_given="05:00")["result"], early(price_given="05:01")["result"]) == ("done", "missed")      # five minutes is the limit
+    assert early(price_given="05:01")["timestamp"] == "05:01" and early(price_given="05:01")["pointed"] is True
+    assert early(caller_asked_price="00:40", caller_asked_price_twice="01:10")["result"] == "missed"                # had to ask twice
+    assert early(caller_asked_price="00:40")["result"] == "done"                                                    # asked once and got it
+    never = early(price_given="no", caller_asked_price="00:40")
+    assert (never["result"], never["timestamp"]) == ("missed", "00:40")                                             # asked, and never got one
+    assert early(price_given="no")["result"] == "not_applicable"                                                    # no price was ever in question
+    assert result_of(norm(answer(call_kind="follow_up")), "price_early")["result"] == "not_applicable"
+
+
+def test_the_clock_for_the_price_starts_at_the_agents_first_words() -> None:
+    lines = [Segment(start=0.0, end=170.0, text="please hold for the next agent", speaker="SPEAKER_1"),
+             Segment(start=180.0, end=185.0, text="thanks for holding how can I help", speaker="SPEAKER_0")]
+    out = norm(answer(facts=fact_answers(price_given="07:00")), segments=lines, duration_s=1800.0)
+    assert result_of(out, "price_early")["result"] == "done" and out["listening"]["first_price_s"] == 240       # four minutes after he spoke
+    assert result_of(norm(answer(facts=fact_answers(price_given="07:00")), duration_s=1800.0), "price_early")["result"] == "missed"
+
+
+def test_where_the_call_ended_is_read_from_the_facts() -> None:
+    def ended(**facts: Any) -> str | None:
+        return norm(answer(call_outcome="no_sale", sale=None, facts=fact_answers(**facts)))["ended_at"]
+    assert ended() == "application_done"
+    assert ended(application_completed="no") == "in_application"
+    assert ended(application_completed="no", application_started="no") == "after_price"
+    assert ended(application_completed="no", application_started="no", price_given="no") == "before_price"
 
 
 # ---- no score ------------------------------------------------------------------------
 
 def test_no_score_carries_its_reason_and_still_says_where_it_ended() -> None:
-    short = norm(answer(call_outcome="no_sale", sale=None, moments=moment_answers(no_quote_before_budget="na", health_not_first="na"),
-                        stages=[{"stage": "opening", "start": "00:00"}, {"stage": "get_to_know", "start": "00:40"}]))
+    nothing = {f["id"]: "no" for f in CARD["facts"]}
+    short = norm(answer(call_outcome="no_sale", sale=None, facts=fact_answers(**nothing)))
     assert short["overall_score"] is None and short["score_before_cap"] is None
-    assert short["no_score_reason"] == "too_short" and short["ended_at"] == "get_to_know"
+    assert short["no_score_reason"] == "too_short" and short["ended_at"] == "before_price"
     other = norm(answer(call_kind="not_insurance", call_outcome="wrong_number", sale=None))
     assert other["overall_score"] is None and other["no_score_reason"] == "not_insurance"
+    assert {row["result"] for row in other["moments"]} == {"not_applicable"}
+    few = norm(answer(call_kind="follow_up", facts=fact_answers(**{**nothing, "application_started": "01:00"})))
+    assert few["no_score_reason"] == "too_few_musts" and few["ended_at"] == "in_application"      # two steps are not enough to judge on
 
 
 def test_an_hour_long_recording_is_cut() -> None:
@@ -205,7 +284,7 @@ def test_a_major_flag_does_not_cap() -> None:
 
 
 def test_the_cap_only_lowers() -> None:
-    low = moment_answers(**{m["id"]: "no" for m in CARD["moments"] if m["level"] == "must" and m["when"] == "always" and m["n"] > 1})
+    low = moment_answers(**{m["id"]: "no" for m in ASKED if m["level"] == "must" and m["stage"] != "closing"})
     out = norm(answer(moments=low, findings=[flag("approval_before_uw")]))
     assert out["overall_score"] == out["score_before_cap"] < 50
 
@@ -263,16 +342,24 @@ def test_a_required_phrase_with_no_real_answer_fails_closed(phrases: Any) -> Non
 
 def test_the_picks_become_coaching_findings_in_the_scorecards_words() -> None:
     out = norm(answer(moments=moment_answers(
-        who_handles={"answer": "no", "note": "Went straight to health."}, read_back="no", why_called="no"),
-        work_on=["why_called", "read_back", "who_handles", "made_up"]))
-    assert out["work_on"] == ["read_back", "who_handles"]          # a Good or a made-up id is never a pick
+        hesitation_asked={"answer": "no", "note": "Gave his number at once."}, read_back="no", who_for="no"),
+        work_on=["who_for", "read_back", "hesitation_asked", "made_up"]))
+    assert out["work_on"] == ["read_back", "hesitation_asked"]     # a Good or a made-up id is never a pick
     coach = {f["coach_type"]: f for f in out["findings"] if f["kind"] == "coach"}
-    assert set(coach) == {"read_back", "who_handles"}
-    handles = coach["who_handles"]
-    assert handles["label"] == "Ask who would handle everything" and handles["category"] == "family"
-    assert handles["better"].startswith("God forbid something happened") and handles["text"] == "Went straight to health."
-    assert coach["read_back"]["text"] == coach["read_back"]["better"] == coach["read_back"]["label"]
-    assert out["work_on_next"] == {"intro": "Work on next", "items": [coach["read_back"]["label"], handles["label"]]}
+    assert set(coach) == {"read_back", "hesitation_asked"}
+    asked = coach["hesitation_asked"]
+    assert asked["label"] == "When the caller hesitates, ask what is holding them before agreeing to call back" and asked["category"] == "pushback"
+    assert asked["better"].startswith("Of course. Before I let you go") and asked["text"] == "Gave his number at once."
+    assert asked["timestamp"] == "04:00"                           # where the caller hesitated
+    assert coach["read_back"]["text"] == coach["read_back"]["label"] and coach["read_back"]["better"].startswith("So that's $10,000")
+    assert out["work_on_next"] == {"intro": "Work on next", "items": [coach["read_back"]["label"], asked["label"]]}
+
+
+def test_a_step_the_clock_decides_can_be_something_to_work_on() -> None:
+    out = norm(answer(facts=fact_answers(price_given="08:00"), work_on=["price_early"]), duration_s=1800.0)
+    coach = next(f for f in out["findings"] if f["kind"] == "coach")
+    assert (coach["coach_type"], coach["timestamp"]) == ("price_early", "08:00")
+    assert coach["text"] == coach["label"] == "Give a price within about five minutes, and never make the caller ask twice"
 
 
 def test_a_coach_finding_from_the_model_is_dropped() -> None:
@@ -287,12 +374,12 @@ def test_no_more_than_five_good_moments() -> None:
 
 # ---- listening -----------------------------------------------------------------------
 
-def test_the_talk_share_is_counted_from_the_transcript_between_discovery_and_the_recommendation() -> None:
-    stages = [{"stage": "opening", "start": "00:00"}, {"stage": "get_to_know", "start": "00:10"}, {"stage": "recommendation", "start": "00:30"}]
-    segments = [Segment(0, 5, "before the part we count", "SPEAKER_0"), Segment(10, 15, "one two three four five six", "SPEAKER_0"),
-                Segment(15, 20, "one two three four", "SPEAKER_1"), Segment(30, 35, "after it", "SPEAKER_0")]
-    assert norm(answer(stages=stages), segments=segments)["listening"]["discovery_talk_share"] == 0.6
-    assert norm(answer(stages=stages, agent_speaker=None), segments=segments)["listening"]["discovery_talk_share"] is None
+def test_the_talk_share_is_counted_from_the_agents_first_words_to_the_price() -> None:
+    segments = [Segment(0, 5, "a hold message before anyone is there", "SPEAKER_1"), Segment(10, 15, "one two three four five six", "SPEAKER_0"),
+                Segment(15, 20, "one two three four", "SPEAKER_1"), Segment(30, 35, "after the price", "SPEAKER_0")]
+    facts = fact_answers(price_given="00:30")
+    assert norm(answer(facts=facts), segments=segments)["listening"]["discovery_talk_share"] == 0.6
+    assert norm(answer(facts=facts, agent_speaker=None), segments=segments)["listening"]["discovery_talk_share"] is None
 
 
 def test_an_odd_listening_answer_is_unclear_not_an_error() -> None:
@@ -414,7 +501,7 @@ def stub(scorer: CallScorer, msg: NS) -> dict[str, Any]:
 
 RES = TranscriptResult(provider="whisper_local", model="turbo", call_id="c1",
                        segments=[Segment(0, 1, "hello", "SPEAKER_0"), Segment(1, 2, "hi", "SPEAKER_1")],
-                       latency_s=1.0, audio_duration_s=2.0)
+                       latency_s=1.0, audio_duration_s=1200.0)
 
 
 def test_nan_in_the_answer_is_invalid(scorer: CallScorer) -> None:
@@ -488,24 +575,24 @@ def test_bad_answers_become_errors_that_re_score_can_retry(scorer: CallScorer, m
     assert out["parse_error"] and reason in out["reason"]
 
 
-def test_the_request_lists_every_moment_and_no_suggested_line(scorer: CallScorer) -> None:
+def test_the_request_lists_every_moment_it_asks_about_and_no_suggested_line(scorer: CallScorer) -> None:
     for m in CARD["moments"]:
-        assert f"- {m['id']} [" in scorer.system
+        listed = f"- {m['id']} [only when {m['needs']}]: {m['label']}" if m.get("needs") else f"- {m['id']}: {m['label']}"
+        assert (listed in scorer.system) is ("computed" not in m)          # what the clock decides is never asked
         if m.get("try"):
             assert m["try"] not in scorer.system
     assert "- waiting_period_not_explained" not in scorer.system       # raised from the record, never by the model
-    assert "- waiting_period_played_down (critical)" in scorer.system
+    assert "- waiting_period_played_down (critical)" in scorer.system and "- offensive_remarks (major)" in scorer.system
     assert "never give a score" in scorer.system and "neither required nor a plus" in scorer.system
 
 
-def test_the_request_says_when_each_stage_starts_so_a_quote_has_one_home(scorer: CallScorer) -> None:
-    for stage in CARD["stages"]:
-        assert f"- {stage['id']} ({stage['label']}): {stage['starts_when']}" in scorer.system
-    recommendation = next(s for s in CARD["stages"] if s["id"] == "recommendation")["starts_when"]
-    assert "a specific monthly price for a specific coverage amount" in recommendation and "a named carrier" in recommendation
-    price = next(s for s in CARD["stages"] if s["id"] == "price_budget")["starts_when"]
-    assert "usual monthly range" in price and "No particular plan is on offer yet" in price
-    assert "has started the recommendation" in scorer.system
+def test_the_request_asks_for_every_fact_and_says_what_counts_as_each(scorer: CallScorer) -> None:
+    for fact in CARD["facts"]:
+        assert f"- {fact['id']}: {fact['label']}" in scorer.system
+    assert "A broad range for" in scorer.system and "is not yet a price" in scorer.system          # a quote has one meaning
+    assert "Health questions for a quote do not start it" in scorer.system
+    assert "judge the caller's FIRST hesitation" in scorer.system
+    assert '"facts": [' in scorer.system and '"stages"' not in scorer.system and "starts_at" not in scorer.system
 
 
 def with_plan(plan: Any) -> TranscriptResult:
@@ -542,22 +629,22 @@ def test_the_plan_type_is_read_from_the_senders_block_only_when_the_scorecard_kn
 
 
 def test_the_scorer_passes_the_calls_length_and_lines_to_the_rules(scorer: CallScorer) -> None:
-    stub(scorer, message(text(answer(moments=moment_answers(intro={"answer": "yes", "timestamp": "05:00"})))))
-    out = scorer.score(RES)                # RES is two seconds long
+    stub(scorer, message(text(answer(moments=moment_answers(greeting_intro={"answer": "yes", "timestamp": "45:00"})))))
+    out = scorer.score(RES)                # RES is twenty minutes long
     assert out["parse_error"] and "failed validation" in out["reason"]
 
 
 def test_redaction_keeps_structure_but_cleans_free_text() -> None:
     from api.redaction import redact_score
-    data = norm(answer(moments=moment_answers(who_for={"answer": "no", "note": "SSN 123-45-6789 was read back"}),
+    data = norm(answer(moments=moment_answers(hesitation_asked={"answer": "no", "note": "SSN 123-45-6789 was read back"}),
                        findings=[{"kind": "good", "timestamp": "00:35", "text": "SSN 123-45-6789 read back"}],
-                       work_on=["who_for"]))
+                       work_on=["hesitation_asked"]))
     before = copy.deepcopy(data)
     out = redact_score(data)
     assert "123-45-6789" not in json.dumps(out)
-    for key in ("phases", "stage_results", "work_on", "work_on_next", "listening", "call_kind", "ended_at"):
+    for key in ("phases", "stage_results", "work_on", "work_on_next", "listening", "call_kind", "ended_at", "facts"):
         assert out[key] == before[key]
     assert [(m["id"], m["result"], m["timestamp"]) for m in out["moments"]] == [(m["id"], m["result"], m["timestamp"]) for m in before["moments"]]
     coach = next(f for f in out["findings"] if f["kind"] == "coach")
-    assert coach["coach_type"] == "who_for" and coach["better"] == "Is the coverage for you, or are you looking for somebody else?"
+    assert coach["coach_type"] == "hesitation_asked" and coach["better"] == next(m["try"] for m in CARD["moments"] if m["id"] == "hesitation_asked")
     assert out["sale"]["coverage_usd"] == 11000
