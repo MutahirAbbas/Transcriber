@@ -576,6 +576,26 @@ def test_scoring_again_needs_the_key_a_known_call_and_a_transcript(client: TestC
     assert client.post("/api/ingest/calls/opp1:rec1/rescore", headers=H).status_code == 409
 
 
+# ---- a test review becomes a live one -------------------------------------------------
+
+def test_the_sender_can_make_a_test_review_live_and_it_is_told_back_as_live(client: TestClient, app: FastAPI, hand_over) -> None:
+    hand_over("opp1:rec1", is_test="true")
+    assert _get(app, "tqc-opp1-rec1").is_test is True
+    asked = client.post("/api/ingest/calls/opp1:rec1/live", headers=H)
+    assert asked.status_code == 200 and asked.json() == {"call_id": "tqc-opp1-rec1", "external_id": "opp1:rec1", "status": "queued", "created": False, "is_test": False}
+    assert _get(app, "tqc-opp1-rec1").is_test is False
+    running = client.get("/api/ingest/in-progress", headers=H).json()
+    assert [(item["external_id"], item["is_test"]) for item in running["items"]] == [("opp1:rec1", False)]
+    again = client.post("/api/ingest/calls/opp1:rec1/live", headers=H)          # asked twice: nothing more to do
+    assert again.status_code == 200 and again.json()["is_test"] is False
+
+
+def test_making_a_review_live_needs_the_key_and_a_known_call(client: TestClient, hand_over) -> None:
+    hand_over("opp1:rec1", is_test="true")
+    assert client.post("/api/ingest/calls/opp1:rec1/live").status_code == 401
+    assert client.post("/api/ingest/calls/nobody:1/live", headers=H).status_code == 404
+
+
 # ---- the sale check ------------------------------------------------------------------
 
 def _answer(card: dict, **over: Any) -> dict:

@@ -181,6 +181,23 @@ def score_again(external_id: str, request: Request, session: SessionDep) -> dict
     return _receipt(call, created=False)
 
 
+# ---- a test review becomes a live one -----------------------------------------------
+
+@router.post("/calls/{external_id}/live", dependencies=[Authed])
+def make_live(external_id: str, session: SessionDep) -> dict[str, Any]:
+    """The sender made a review as a test and now stands behind it: from here on this call is
+    told back as a live one, so a later re-score reaches the sender's live side. Nothing about
+    the review itself changes. Asking twice is harmless."""
+    call = _by_external_id(session, external_id)
+    if call is None or call.source != SOURCE or call.cancelled_at is not None:
+        raise HTTPException(404, "Call not found")
+    if call.is_test:
+        call.is_test = False
+        session.add(call)
+        session.commit()
+    return {**_receipt(call, created=False), "is_test": call.is_test}
+
+
 # ---- read results back -------------------------------------------------------------
 
 def _review(request: Request, session: Session, call: Call) -> dict[str, Any]:
