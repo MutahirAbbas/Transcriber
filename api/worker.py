@@ -200,6 +200,7 @@ class Worker:
             transcript = derive.parse_json(call.transcript_json)
             known_sale = call.known_sale
             external_meta = call.external_meta
+            record_agent = repo.agent_name(s, call.agent_id)
         if transcript is None:
             raise ValueError("No transcript to score")
         if self._cancelled(call_id):
@@ -213,6 +214,7 @@ class Worker:
         res.plan_type = meta.get("plan_type") if isinstance(meta, dict) else None    # type: ignore[attr-defined]
         res.saved_outcome = meta.get("saved_outcome") if isinstance(meta, dict) else None    # type: ignore[attr-defined]
         res.saved_outcome_label = meta.get("saved_outcome_label") if isinstance(meta, dict) else None    # type: ignore[attr-defined]
+        res.record_agent = record_agent    # type: ignore[attr-defined]  # whose call the sender says it is
         self._save(call_id, transcript, self.scorer.score(res))
 
     def _save(self, call_id: str, transcript: dict, score: dict, waveform: list[float] | None = None) -> None:

@@ -186,6 +186,23 @@ def test_rescore_uses_stored_transcript(app: FastAPI, jobs, make_worker, add_cal
     assert call.status == CallStatus.done and json.loads(call.score_json)["overall_score"] == 88
 
 
+def test_rescore_tells_the_scorer_who_the_record_says_the_agent_is(app: FastAPI, jobs, make_worker, add_call) -> None:
+    with Session(app.state.engine) as s:
+        agent = Agent(name="Deanna Cortes", slug="deanna-cortes")
+        s.add(agent)
+        s.commit()
+        agent_id = agent.id
+    tx = make_transcript([(0, "hello", "SPEAKER_0")])
+    add_call("c1", status=CallStatus.scoring, transcript=tx, agent_id=agent_id)
+    add_call("c2", status=CallStatus.scoring, transcript=tx)
+    scorer = FakeScorer(make_score(88, "sale"))
+    make_worker(scorer=scorer)
+    jobs.put(("c1", "rescore"))
+    jobs.put(("c2", "rescore"))
+    jobs.join()
+    assert {getattr(res, "record_agent", "missing") for res in scorer.seen} == {"Deanna Cortes", None}
+
+
 def test_deleted_call_is_skipped(app: FastAPI, jobs, make_worker) -> None:
     pipeline = FakePipeline(app.state.engine)
     make_worker(pipeline)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -46,6 +47,33 @@ def match_agent(session: Session, name: str) -> Agent | None:
         if wanted in {agent.name.casefold(), agent.slug.casefold(), *(a.casefold() for a in aliases)}:
             return agent
     return None
+
+
+SPOKEN_NAMES_LIMIT = 20
+
+
+def first_name(name: str) -> str | None:
+    """The name an agent gives on a call, from a full name or a login: "Deanna Cortes", "StephenP", "AgentMary"."""
+    for word in re.sub(r"([a-z])([A-Z])", r"\1 \2", name).split():
+        word = re.sub(r"[^A-Za-z'-]", "", word)
+        if len(word) >= 3 and word.casefold() != "agent":
+            return word
+    return None
+
+
+def spoken_names(session: Session, agent_id: int | None) -> list[str]:
+    """First names for the transcriber to expect, so "Deanna" is not written "Tiana". Every agent's,
+    because a call can sit under the wrong account; this call's agent last, since a transcriber that
+    shortens a long hint keeps its end."""
+    agents = sorted(session.exec(select(Agent)).all(), key=lambda a: (a.id == agent_id, a.id or 0))
+    names: dict[str, str] = {}
+    for agent in agents:
+        aliases = json.loads(agent.aliases) if agent.aliases else []
+        for raw in [*(a for a in aliases if isinstance(a, str)), agent.name]:
+            if name := first_name(raw):
+                names.pop(name.casefold(), None)       # said again later: keep the later place
+                names[name.casefold()] = name
+    return list(names.values())[-SPOKEN_NAMES_LIMIT:]
 
 
 def delete_agent_if_unused(session: Session, agent_id: int | None) -> None:

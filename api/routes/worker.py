@@ -81,7 +81,7 @@ def claim(body: ClaimIn, request: Request, session: SessionDep, _worker: WorkerI
         "call_id": call.id,
         "audio_path_hint": audio.name if audio else f"{call.id}.audio",
         "stereo": bool(call.stereo),
-        "keywords": load_keywords(settings.keywords_path),
+        "keywords": load_keywords(settings.keywords_path) + repo.spoken_names(session, call.agent_id),
         "duration_s": call.duration_s,
         "rtf": repo.recent_rtf(session, settings.provider, call.stereo),   # for the progress estimate
         "separation_rtf": repo.recent_separation_rtf(session),

@@ -5,18 +5,20 @@ import json
 import re
 from collections.abc import Callable
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from api import leases
 from api.app import create_app
 from api.config import Settings
-from api.models import Call, CallStatus, WorkerSeen, utcnow
+from api.models import Agent, Call, CallStatus, WorkerSeen, utcnow
 from api.ratelimit import RateLimiter
+from pipeline import load_keywords
 
 TOKEN = "test-worker-token"
 H = {"Authorization": f"Bearer {TOKEN}", "X-Worker-Id": "mac-1"}
@@ -101,6 +103,25 @@ def test_claim_leases_the_oldest_queued_call(client: TestClient, app: FastAPI, q
     call = _get(app, "older")
     assert (call.status, call.attempts, call.worker_id) == (CallStatus.transcribing, 1, "mac-1")
     assert timedelta(minutes=14) < call.lease_until - utcnow() <= leases.LEASE
+
+
+def test_claim_adds_the_agents_first_names_to_the_words_with_this_calls_agent_last(client: TestClient, app: FastAPI, queued) -> None:
+    with Session(app.state.engine) as s:
+        for name, slug in (("Deanna Cortes", "deanna-cortes"), ("StephenP", "stephenp"), ("AgentMary", "agentmary"), ("Leo", "leo"), ("Al", "al")):
+            s.add(Agent(name=name, slug=slug, aliases='["Dee Dee", "Deanna"]' if slug == "deanna-cortes" else None))
+        s.commit()
+        deanna = s.exec(select(Agent).where(Agent.slug == "deanna-cortes")).one().id
+    queued("c1", agent_id=deanna)
+    words = _claim(client).json()["keywords"]
+    assert "Top Quality Coverage" in words and "final expense" in words
+    names = words[words.index("Stephen"):]
+    assert names == ["Stephen", "Mary", "Leo", "Dee", "Deanna"]       # no login, no "Agent", no two-letter name, nothing twice
+    assert len(", ".join(words)) < 700                                 # the transcriber keeps only the end of a long hint
+
+
+def test_claim_sends_the_words_alone_when_the_call_has_no_agent(client: TestClient, queued) -> None:
+    queued("c1")
+    assert _claim(client).json()["keywords"] == load_keywords(Path(__file__).resolve().parents[1] / "data" / "keywords.txt")
 
 
 def test_claim_skips_calls_that_already_have_a_transcript(client: TestClient, queued) -> None:

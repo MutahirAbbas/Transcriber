@@ -1,17 +1,32 @@
-# One domain term per line. These get passed to each provider as keyword boosts
-# and used for the keyword-recall metric. Replace with TQC's real carriers/terms.
+# One term per line: words the transcriber should expect on a TQC call. They go to the
+# transcriber with every call, followed by the agents' first names (api/repo.py spoken_names).
+# Keep it short: a transcriber reads only the end of a long hint.
+Top Quality Coverage
 final expense
 burial insurance
+whole life
+cremation
+beneficiary
+premium
+coverage
+underwriting
 level benefit
 graded benefit
 guaranteed issue
-premium
-beneficiary
-underwriting
-Mutual of Omaha
-Aetna
-Americo
-Transamerica
-Gerber
+waiting period
+licensed agent
+recorded line
 social security
 direct express
+Mutual of Omaha
+Aetna
+American Amicable
+Transamerica
+Foresters
+Fidelity Life
+Baltimore Life
+Royal Neighbors
+Liberty Bankers
+Aflac
+Ameritas
+Corebridge
