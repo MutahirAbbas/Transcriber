@@ -638,8 +638,10 @@ def with_agent(name: Any) -> TranscriptResult:
 
 
 def test_the_reviewer_is_told_the_transcript_can_mishear(scorer: CallScorer) -> None:
-    assert "written by a machine and it mishears" in scorer.system
-    assert "never raise a flag or answer \"no\" on that alone" in scorer.system
+    assert "written by a machine and it mishears single words" in scorer.system
+    # only how a word is read: a wording that also told it to hold back flags made it miss real ones
+    assert "judge what the agent said and did exactly as you otherwise would" in scorer.system
+    assert "never raise a flag" not in scorer.system
 
 
 def test_the_records_agent_is_stated_outside_the_transcript_so_a_misheard_name_is_read_as_theirs(scorer: CallScorer) -> None:
